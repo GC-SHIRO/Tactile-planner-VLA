@@ -1,0 +1,34 @@
+# Planner settings: the single source for SFT data, training, offline eval and deployment.
+# Everything below is baked into the training prompts. Changing any of it after training means
+# regenerating the data and retraining.
+
+# Paths are relative to the repository root.
+subtasks: tools/subtask_annotator/subtasks.yaml
+# Subtasks the planner may choose, in order. 8 never occurs in Box_280 (the lid is always closed
+# with the right hand on the lid), so it is left out of the allowed list.
+subtask_ids: [0, 1, 2, 3, 4, 5, 6, 7]
+
+# Shown as "Robot: ..." in every request. Must match robot_type at deployment.
+robot_type: xtrainer
+# Only this camera is sent. Must match the observation key at deployment.
+camera_key: observation.images.top
+
+# Past (observation, command) pairs shown to the model: --planner.history
+history: 3
+# --autosteer_interval_s. The real period is interval + planner latency.
+interval_s: 1.5
+# Uniform range added to interval_s when sampling training queries (planner latency, waiting for motion).
+latency_s: [0.3, 1.0]
+
+temperature: 0.0
+max_new_tokens: 256
+chat_template_kwargs:
+  enable_thinking: false
+
+# The system prompt is header + one block per allowed subtask (text and end_state) + footer.
+system_prompt_header: |-
+  You are the task planner of a dual-arm robot that folds a flat cardboard box. You see the workspace from the top camera.
+  The task is done in the steps below, always in this order. Each step is followed by what is visible once it is finished.
+system_prompt_footer: |-
+  Keep the current step until its finished state is clearly visible, then move to the next step. Never skip a step and never go back to an earlier one unless the images show it was undone.
+  After the last step is finished, answer "done".

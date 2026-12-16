@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>子任务标注</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a href="#/" class="brand">子任务标注</a>
+    <span id="goal" class="muted"></span>
+    <span class="spacer"></span>
+    <span class="muted">标注人：</span>
+    <button id="user-btn" class="link-btn" title="点击修改名字"></button>
+  </header>
+
+  <!-- 填写名字 -->
+  <div id="user-dialog" class="modal" hidden>
+    <div class="modal-box">
+      <p>请输入你的名字（用于编辑锁，其他人能看到谁在编辑）</p>
+      <input id="user-input" maxlength="32" autocomplete="off">
+      <button id="user-ok" class="primary">确定</button>
+    </div>
+  </div>
+
+  <!-- 列表页 -->
+  <main id="list-view" hidden>
+    <div class="list-toolbar">
+      <div id="counts" class="counts"></div>
+      <div class="filters">
+        <button data-filter="all" class="active">全部</button>
+        <button data-filter="todo">未标注</button>
+        <button data-filter="editing">编辑中</button>
+        <button data-filter="done">已完成</button>
+      </div>
+    </div>
+    <table class="ep-table">
+      <thead>
+        <tr><th>Episode</th><th>帧数</th><th>时长</th><th>状态</th><th>段数</th><th>编辑人</th><th></th></tr>
+      </thead>
+      <tbody id="ep-rows"></tbody>
+    </table>
+  </main>
+
+  <!-- 编辑页 -->
+  <main id="editor-view" hidden>
+    <div class="editor-bar">
+      <a href="#/" class="link-btn">← 返回列表</a>
+      <strong id="ed-title"></strong>
+      <span id="ed-lock" class="badge"></span>
+      <span class="spacer"></span>
+      <span id="ed-msg" class="msg"></span>
+      <button id="btn-save" class="primary" title="Ctrl+S">保存</button>
+    </div>
+
+    <div id="readonly-banner" class="banner" hidden></div>
+
+    <div class="editor-body">
+      <section class="left">
+        <div id="videos" class="videos"></div>
+
+        <div class="transport">
+          <button id="btn-play" title="空格">▶</button>
+          <button data-sec="-1" title="Shift+←">-1s</button>
+          <button data-step="-1" title="←">-1帧</button>
+          <button data-step="1" title="→">+1帧</button>
+          <button data-sec="1" title="Shift+→">+1s</button>
+          <span id="frame-label" class="frame-label"></span>
+          <span class="spacer"></span>
+          <label>速度
+            <select id="speed">
+              <option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option>
+              <option value="2">2×</option>
+              <option value="4">4×</option>
+            </select>
+          </label>
+        </div>
+
+        <div id="timeline" class="timeline">
+          <div id="tl-segments"></div>
+          <div id="tl-playhead" class="playhead"></div>
+        </div>
+
+        <div class="actions">
+          <button id="btn-split" title="B">在当前帧切分 (B)</button>
+          <button id="btn-delete-boundary" title="Delete">删除选中边界 (Del)</button>
+          <span class="muted">拖动时间轴上的竖线可以移动边界；点击竖线选中它。</span>
+        </div>
+
+        <div id="warnings" class="warnings"></div>
+      </section>
+
+      <section class="right">
+        <h3>段落</h3>
+        <table class="seg-table">
+          <thead><tr><th>#</th><th>起始帧</th><th>结束帧</th><th>时长</th><th>子任务</th><th></th></tr></thead>
+          <tbody id="seg-rows"></tbody>
+        </table>
+
+        <h3>子任务清单</h3>
+        <ol id="subtask-ref" class="subtask-ref"></ol>
+
+        <details class="help">
+          <summary>快捷键</summary>
+          <ul>
+            <li>空格：播放 / 暂停</li>
+            <li>← / →：前后 1 帧；Shift + ← / →：前后 1 秒</li>
+            <li>B：在当前帧切分（新段需要自己选子任务）</li>
+            <li>0–9：把当前帧所在的段设成对应 id 的子任务</li>
+            <li>Delete：删除选中的边界（与前一段合并）</li>
+            <li>Ctrl + S：保存</li>
+          </ul>
+        </details>
+      </section>
+    </div>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

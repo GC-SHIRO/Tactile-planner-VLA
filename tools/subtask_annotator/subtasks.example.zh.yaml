@@ -1,0 +1,45 @@
+# 子任务清单（中文 text 版本）：所有子任务定义的唯一来源。
+# 标注网站、pi05 训练数据、planner 的 instructions / system_prompt 都从这里读。
+#
+# 和 subtasks.example.en.yaml 的区别只在 text：这里 text 用中文，会原样作为 pi05 的 prompt。
+# pi05_base 预训练时的指令几乎都是英文，用中文 prompt 能跑，但对模型来说是陌生输入；两个版本任选其一，
+# 一旦开始标注就不要再换（text 写进了数据集）。
+#
+# 规则：
+#   - id 唯一、不变（改了 id 已标注的数据就对不上了）
+#   - text 写进数据集作为 task 字符串，必须唯一，不要用下划线
+#   - 列表顺序只影响 finalize 后的编号；网页不自动建议，切分后由标注员自己选 id（数字键 0–9）
+#   - 本例：5/6 两只耳朵的先后顺序因 episode 而异；7/8 是同一步的两种做法，每条 episode 只出现其一
+#   - end_state 写这一步结束时画面上能看到的状态，是标注边界的依据
+#   - 开始标注后不要删改已有条目，只能在末尾追加（追加后重新跑 init）
+
+goal: fold the box
+
+subtasks:
+  - id: 0
+    text: "fold the box. step: 从左侧抓住纸盒的顶部，将纸盒抬起"
+    end_state: "夹爪夹住左侧并将纸盒抬起"
+  - id: 1
+    text: "fold the box. step: 将纸盒底板凹侧压下，并压下夹住松开"
+    end_state: "纸盒底板凹侧被压下"
+  - id: 2
+    text: "fold the box. step: 将底板两侧压下，夹爪夹住松开，并且保持在凹侧上方"
+    end_state: "底板两侧被压下，并且凹侧在下面"
+  - id: 3
+    text: "fold the box. step: 使用夹爪尖将底板凸侧下压，并保证凸侧插入缝隙中，松开后无弹回"
+    end_state: "底板凸侧被压入，松开后底板无弹回，底板安装完成"
+  - id: 4
+    text: "fold the box. step: 将箱子按开口朝前摆在桌面标记有方框处"
+    end_state: "箱子被按开口朝前的方向摆在了有方框处"
+  - id: 5
+    text: "fold the box. step: 左手顶住防歪，右手将右耳夹住松开，压下右侧耳"
+    end_state: "盒上方右耳被压下"
+  - id: 6
+    text: "fold the box. step: 右手顶住防歪，左手将左耳夹住松开，压下左侧耳"
+    end_state: "盒上方左耳被压下"
+  - id: 7
+    text: "fold the box. step: 右手压盖子，左手压舌，将盖子盖上"
+    end_state: "盒子被完整折叠"
+  - id: 8
+    text: "fold the box. step: 左手压盖子，右手压舌，将盖子盖上"
+    end_state: "盒子被完整折叠"
