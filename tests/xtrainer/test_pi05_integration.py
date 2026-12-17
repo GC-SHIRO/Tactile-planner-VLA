@@ -232,12 +232,13 @@ def test_server_warmup_failure_prevents_readiness():
 def test_launcher(tmp_path):
     meta = tmp_path / "meta"
     meta.mkdir()
-    features = {key: {"shape": [14], "dtype": "float32", "names": JOINT_NAMES}
+    from scripts.xtrainer.train_pi05 import CAMERA_KEYS, GEL_SHAPE, STATE_DIM
+    features = {key: {"shape": [STATE_DIM], "dtype": "float32", "names": JOINT_NAMES}
                 for key in ("action", "observation.state")}
-    features.update({f"observation.images.{name}": {"shape": [8, 10, 3], "dtype": "video"}
-                     for name in CAMERAS})
+    features.update({key: {"shape": [8, 10, 3], "dtype": "video"} for key in CAMERA_KEYS})
+    features[CAMERA_KEYS[-1]]["shape"] = list(GEL_SHAPE)
     (meta / "info.json").write_text(json.dumps({"codebase_version": "v3.0", "features": features}))
-    (meta / "stats.json").write_text(json.dumps({key: {"q01": [0]*14, "q99": [1]*14}
+    (meta / "stats.json").write_text(json.dumps({key: {"q01": [0]*STATE_DIM, "q99": [1]*STATE_DIM}
                                                for key in ("action", "observation.state")}))
     args = argparse.Namespace(dataset_root=str(tmp_path), repo_id="xtrainer/pi05",
         resume=None, policy_path="local/base", steps=2, batch_size=1, device="cpu", output_dir=None)
@@ -257,26 +258,50 @@ def test_raw_conversion_contract(tmp_path, monkeypatch):
     for index in range(2):
         with (episode / "observation" / f"{index}.pkl").open("wb") as handle:
             pickle.dump({"joint_positions": state, "control": state + 0.1}, handle)
-        for folder in convert.CAMERAS.values():
+        for name, folder in convert.camera_folders():
             (episode / folder).mkdir(exist_ok=True)
-            Image.new("RGB", (10, 8), (255, 0, 0)).save(episode / folder / f"{index}.png")
+            size = (320, 240) if name == "gelsight" else (10, 8)
+            Image.new("RGB", size, (255, 0, 0)).save(episode / folder / f"{index}.png")
     frames, saved = [], []
     writer = SimpleNamespace(add_frame=frames.append, save_episode=lambda: saved.append(True),
                              finalize=lambda: saved.append("finalized"))
     def create(**kwargs):
-        assert kwargs["features"]["action"]["shape"] == (14,)
+        assert kwargs["features"]["action"]["shape"] == (7,)
         assert kwargs["features"]["observation.images.top"]["shape"] == (8, 10, 3)
+        assert kwargs["features"]["observation.images.gelsight"]["shape"] == (240, 320, 3)
         assert kwargs["features"]["action"]["names"][6] == "left_gripper.pos"
         return writer
     module = ModuleType("lerobot.datasets.lerobot_dataset")
     module.LeRobotDataset = SimpleNamespace(create=create)
     monkeypatch.setitem(sys.modules, "lerobot.datasets.lerobot_dataset", module)
     args = argparse.Namespace(raw_root=str(tmp_path / "raw"), output=str(tmp_path / "out"),
-        task="pick", repo_id="xtrainer/pi05", fps=30, images=True)
+        task="pick", repo_id="xtrainer/pi05", fps=30, images=True, gel_dir="gel1Img")
     convert.convert(args)
     assert len(frames) == 2 and saved == [True, "finalized"]
     np.testing.assert_array_equal(frames[0]["observation.images.top"][0, 0], [255, 0, 0])
+    assert frames[0]["action"].shape == (7,)
     np.testing.assert_allclose(frames[0]["action"], 0.1)
+    assert frames[0]["observation.state"].shape == (7,)
     (episode / "observation" / "1.pkl").rename(episode / "observation" / "2.pkl")
     with pytest.raises(ValueError, match="Missing observation"):
         convert.convert(args)
+
+
+def test_gel_dir_and_resolution(tmp_path):
+    episode = tmp_path / "episode"
+    (episode / "observation").mkdir(parents=True)
+    state = np.zeros(14, dtype=np.float32)
+    observation = episode / "observation" / "0.pkl"
+    with observation.open("wb") as handle:
+        pickle.dump({"joint_positions": state, "control": state}, handle)
+    for name, folder in convert.camera_folders("gelA"):
+        (episode / folder).mkdir()
+        size = (320, 240) if name == "gelsight" else (4, 2)
+        Image.new("RGB", size, (1, 2, 3)).save(episode / folder / "0.png")
+    frame = convert.read_frame(episode, observation, "pick", "gelA")
+    assert frame["observation.images.gelsight"].shape == (240, 320, 3)
+    with pytest.raises(FileNotFoundError):
+        convert.read_frame(episode, observation, "pick", "gel1Img")
+    Image.new("RGB", (240, 320), (0, 0, 0)).save(episode / "gelA" / "0.png")
+    with pytest.raises(ValueError, match="320×240"):
+        convert.read_frame(episode, observation, "pick", "gelA")

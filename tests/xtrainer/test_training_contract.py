@@ -4,14 +4,17 @@ import json
 
 import pytest
 
-from scripts.xtrainer.train_pi05 import CAMERA_KEYS, JOINT_NAMES, validate_dataset, validate_resume
+from scripts.xtrainer.train_pi05 import (
+    CAMERA_KEYS, GEL_SHAPE, JOINT_NAMES, STATE_DIM, validate_dataset, validate_resume,
+)
 
 
 def dataset():
-    features = {key: {"shape": [14], "dtype": "float32", "names": list(JOINT_NAMES)}
+    features = {key: {"shape": [STATE_DIM], "dtype": "float32", "names": list(JOINT_NAMES)}
                 for key in ("action", "observation.state")}
     features.update({key: {"dtype": "video", "shape": [480, 640, 3]} for key in CAMERA_KEYS})
-    stats = {key: {"q01": [-1.0] * 14, "q99": [1.0] * 14}
+    features[CAMERA_KEYS[-1]]["shape"] = list(GEL_SHAPE)
+    stats = {key: {"q01": [-1.0] * STATE_DIM, "q99": [1.0] * STATE_DIM}
              for key in ("action", "observation.state")}
     return {"features": features}, stats
 
@@ -20,7 +23,7 @@ def test_valid_dataset():
     validate_dataset(*dataset())
 
 
-@pytest.mark.parametrize("problem", ["old_camera", "extra_camera", "channels", "dimension",
+@pytest.mark.parametrize("problem", ["old_camera", "extra_camera", "channels", "gel_shape", "dimension",
                                      "joint_order", "stats_length", "nan", "quantile_order"])
 def test_bad_dataset(problem):
     info, stats = dataset()
@@ -31,6 +34,8 @@ def test_bad_dataset(problem):
         features["observation.images.extra"] = features["observation.images.top"]
     elif problem == "channels":
         features["observation.images.top"]["shape"] = [3, 480, 640]
+    elif problem == "gel_shape":
+        features["observation.images.gelsight"]["shape"] = [480, 640, 3]
     elif problem == "dimension":
         features["action"]["shape"] = [32]
     elif problem == "joint_order":
@@ -47,9 +52,10 @@ def test_bad_dataset(problem):
 
 def test_resume_contract(tmp_path):
     features = {key: {"shape": [3, 480, 640]} for key in CAMERA_KEYS}
-    features["observation.state"] = {"shape": [14]}
+    features[CAMERA_KEYS[-1]] = {"shape": [3, 240, 320]}
+    features["observation.state"] = {"shape": [STATE_DIM]}
     cfg = {"policy": {"type": "pi05", "input_features": features,
-                      "output_features": {"action": {"shape": [14]}},
+                      "output_features": {"action": {"shape": [STATE_DIM]}},
                       "action_feature_names": JOINT_NAMES}}
     path = tmp_path / "train_config.json"
     path.write_text(json.dumps(cfg))

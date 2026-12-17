@@ -11,10 +11,12 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.xtrainer.convert_raw_to_lerobot import CAMERAS, JOINT_NAMES, read_frame
+from scripts.xtrainer.convert_raw_to_lerobot import (
+    JOINT_NAMES, LEFT_DIM, camera_folders, read_frame,
+)
 
 
-def ordered_frames(pool, episode, observations, task, prefetch):
+def ordered_frames(pool, episode, observations, task, gel_dir, prefetch):
     """Bound decoded frames in memory while yielding the original numeric order."""
     observations = iter(observations)
     pending = deque()
@@ -23,12 +25,12 @@ def ordered_frames(pool, episode, observations, task, prefetch):
             path = next(observations, None)
             if path is None:
                 break
-            pending.append(pool.submit(read_frame, episode, path, task))
+            pending.append(pool.submit(read_frame, episode, path, task, gel_dir))
         while pending:
             yield pending.popleft().result()
             path = next(observations, None)
             if path is not None:
-                pending.append(pool.submit(read_frame, episode, path, task))
+                pending.append(pool.submit(read_frame, episode, path, task, gel_dir))
     finally:
         for future in pending:
             future.cancel()
@@ -71,19 +73,21 @@ def convert(args):
         try:
             with ThreadPoolExecutor(max_workers=args.workers) as pool:
                 for index, (episode, observations) in enumerate(episodes):
-                    for frame in ordered_frames(pool, episode, observations, args.task, args.prefetch):
+                    folders = camera_folders(args.gel_dir)
+                    for frame in ordered_frames(
+                            pool, episode, observations, args.task, args.gel_dir, args.prefetch):
                         if dataset is None:
-                            features = {key: {"dtype": "float32", "shape": (14,), "names": JOINT_NAMES}
+                            features = {key: {"dtype": "float32", "shape": (LEFT_DIM,), "names": JOINT_NAMES}
                                         for key in ("action", "observation.state")}
                             features.update({f"observation.images.{name}": {
                                 "dtype": "video", "shape": frame[f"observation.images.{name}"].shape,
-                                "names": ["height", "width", "channels"]} for name in CAMERAS})
+                                "names": ["height", "width", "channels"]} for name, _folder in folders})
                             dataset = LeRobotDataset.create(
                                 repo_id=args.repo_id, root=staging, fps=args.fps, robot_type="xtrainer",
                                 features=features, use_videos=True, streaming_encoding=True,
                                 rgb_encoder=RGBEncoderConfig(vcodec="libx264", crf=args.crf, preset=args.preset),
                                 encoder_threads=args.encoder_threads, encoder_queue_maxsize=args.encoder_queue_size)
-                        for name in CAMERAS:
+                        for name, _folder in folders:
                             key = f"observation.images.{name}"
                             if frame[key].shape != features[key]["shape"]:
                                 raise ValueError(f"Image resolution changed: {episode}, {name}")
@@ -108,6 +112,8 @@ def parse_args(argv=None):
     parser.add_argument("--repo-id", default="xtrainer/pi05")
     parser.add_argument("--task", required=True)
     parser.add_argument("--fps", type=int, default=30)
+    parser.add_argument("--gel-dir", default="gel1Img",
+                        help="Episode subdirectory of GelSight RGB frames (default: gel1Img)")
     parser.add_argument("--workers", type=int, default=4, help="Parallel raw frame reader threads")
     parser.add_argument("--prefetch", type=int, default=16, help="Maximum pending decoded frames (three cameras each)")
     parser.add_argument("--encoder-threads", type=int, default=2)

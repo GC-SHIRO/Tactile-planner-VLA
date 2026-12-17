@@ -9,18 +9,20 @@ from PIL import Image
 from scripts.xtrainer import convert_raw_to_lerobot_turbo as turbo
 
 
-def recording(root):
+def recording(root, gel_dir="gel1Img"):
     for episode in ("episode_b", "episode_a"):
         path = root / episode
         (path / "observation").mkdir(parents=True)
-        for camera in turbo.CAMERAS.values():
-            (path / camera).mkdir()
+        for name, folder in turbo.camera_folders(gel_dir):
+            (path / folder).mkdir()
         for frame in (10, 9, 11):
             state = np.full(14, frame / 20, dtype=np.float32)
+            state[6] = 0.5
             with (path / "observation" / f"{frame}.pkl").open("wb") as file:
                 pickle.dump({"joint_positions": state, "control": state}, file)
-            for camera in turbo.CAMERAS.values():
-                Image.new("RGB", (10, 8), (frame, 0, 0)).save(path / camera / f"{frame}.png")
+            for name, folder in turbo.camera_folders(gel_dir):
+                size = (320, 240) if name == "gelsight" else (10, 8)
+                Image.new("RGB", size, (frame, 0, 0)).save(path / folder / f"{frame}.png")
 
 
 def test_streaming_output_and_order(tmp_path, monkeypatch):
@@ -31,7 +33,11 @@ def test_streaming_output_and_order(tmp_path, monkeypatch):
         assert kwargs["streaming_encoding"] is True
         assert kwargs["encoder_threads"] == 2
         assert kwargs["features"]["action"]["names"] == turbo.JOINT_NAMES
+        assert kwargs["features"]["action"]["shape"] == (7,)
         assert kwargs["features"]["observation.images.top"]["shape"] == (8, 10, 3)
+        assert kwargs["features"]["observation.images.gelsight"]["shape"] == (240, 320, 3)
+        assert list(kwargs["features"])[-3:] == [
+            "observation.images.top", "observation.images.left_wrist", "observation.images.gelsight"]
         kwargs["root"].mkdir()
         return SimpleNamespace(add_frame=frames.append, save_episode=lambda: events.append("save"),
                                finalize=lambda: events.append("finalize"), clear_episode_buffer=lambda: None)
