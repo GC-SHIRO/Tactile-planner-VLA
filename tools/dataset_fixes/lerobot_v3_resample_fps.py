@@ -1,11 +1,13 @@
 """Resample a LeRobot v3 dataset onto a new frame rate by nearest-frame sampling.
 
-This keeps real time. A 42 Hz episode becomes the frames closest to 0, 1/30, 2/30, ...
+This keeps real time. A 42 Hz episode becomes the frames closest to 0, 1/21, 2/21, ...
 seconds. It does not stretch the timeline the way ``lerobot_v3_refps.py`` does.
 
+Only downsampling is supported: a higher target rate would repeat source frames. The result
+is only correct if the input's ``meta/info.json`` fps is the real recording rate.
+
 Usage:
-    python tools/dataset_fixes/lerobot_v3_resample_fps.py --input DATASET --output DATASET_30HZ
-    python tools/dataset_fixes/lerobot_v3_resample_fps.py --input DATASET --output DATASET_30HZ --fps 30
+    python tools/dataset_fixes/lerobot_v3_resample_fps.py --input DATASET --output DATASET_21HZ
 """
 import argparse
 import sys
@@ -24,6 +26,10 @@ def sample_indices(num_frames, source_fps, target_fps):
         raise ValueError("num_frames must be positive")
     if source_fps <= 0 or target_fps <= 0:
         raise ValueError("frame rates must be positive")
+    if target_fps > source_fps:
+        raise ValueError(
+            f"target {target_fps:g} Hz is above source {source_fps:g} Hz; upsampling would repeat frames"
+        )
     if num_frames == 1:
         return np.zeros(1, dtype=np.int64)
     last_time = (num_frames - 1) / float(source_fps)
@@ -95,6 +101,11 @@ def convert(args):
     if info.get("codebase_version") != "v3.0":
         raise ValueError(f"Expected LeRobot v3.0, got {info.get('codebase_version')}")
     source_fps = float(info["fps"])
+    if target_fps > source_fps:
+        raise ValueError(
+            f"Source is {source_fps:g} Hz; resampling to {target_fps} Hz would repeat frames. "
+            "Only downsampling is supported."
+        )
     features = user_features(info)
     video_info = next((spec.get("info") for spec in features.values() if spec.get("dtype") == "video"), None)
     encoder = RGBEncoderConfig(
@@ -137,7 +148,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, help="Local LeRobot v3 dataset root")
     parser.add_argument("--output", required=True, help="New directory for the resampled dataset")
-    parser.add_argument("--fps", type=float, default=30, help="Target frame rate (default: 30)")
+    parser.add_argument("--fps", type=float, default=21, help="Target frame rate, at most the source rate (default: 21)")
     parser.add_argument("--repo-id", help="Repo id stored in the output metadata")
     convert(parser.parse_args())
 

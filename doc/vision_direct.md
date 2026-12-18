@@ -44,13 +44,13 @@ Vision-Direct 把每次观测改成两张图，顺序固定为 top，然后 gels
 - `planner_prompt.yaml`：`camera_key` 改成有序列表 `camera_keys`，值为 `observation.images.top`、`observation.images.gelsight`。系统提示改成同时看到顶部工作区和 GelSight 接触面。子任务列表和 `subtasks.yaml` 不改。
 - `src/lerobot/rollout/planner.py`：按 `camera_keys` 的顺序取图，不再用单个 `camera_key` 过滤。
 - `tools/planner/make_planner_sft.py` 和 `planner_common.py`：每个历史步和当前步都导出这两路帧，并按同一顺序填进 prompt。
-- 部署 vLLM 的 `--limit-mm-per-prompt` 把 `image` 从 5 提高到至少 8。`--max-model-len 8192` 先保持不变：现有 640×480 的 top 图大约 300 个视觉 token，8 张同尺寸图约 2400，加上文本仍在 8192 以内。GelSight 的分辨率定下来之后再核算一次。
+- 部署 vLLM 的 `--limit-mm-per-prompt` 把 `image` 从 5 提高到至少 8。`--max-model-len 8192` 保持不变：640×480 的 top 图大约 300 个视觉 token，320×240 的 GelSight 约为它的四分之一，一次请求 4 张 top 加 4 张 GelSight 约 1500 个视觉 token，加上文本仍在 8192 以内。
 
 左手相机不发给 planner。Planner 用顶视判断步骤，用 GelSight 判断接触；腕部图像只服务于 Pi05 的动作。
 
 ## 4. 保持不动
 
-- 控制频率 21 Hz，`chunk_size = 50`，`n_obs_steps = 1`。
+- 控制频率 21 Hz，`chunk_size = 50`，`n_obs_steps = 1`。数据集的 fps、`run_real.py --control-hz` 的默认值都是 21。转换脚本的 `--fps` 必填，填原始帧的真实采集频率。采集频率更高的数据（如 42 Hz）用 `tools/dataset_fixes/lerobot_v3_resample_fps.py` 降采样到 21 Hz；该工具拒绝升采样。
 - `use_relative_actions`、RTC 训练保持关闭。推理侧 guided RTC 仍按 `configs/xtrainer/deploy.yaml`，动作前缀是 7 维。
 - PaliGemma、动作专家、SigLIP、Qwen 视觉编码器的结构。
 - 子任务文本。只改 planner 的系统提示和它实际收到的图像。
@@ -89,6 +89,8 @@ Vision-Direct 把每次观测改成两张图，顺序固定为 top，然后 gels
 ### 任务 3：真机图像
 
 在 `deploy/xtrainer/real/` 增加 GelSight 的 RGB 读取，输出键 `observation.images.gelsight`。`environment.py` 和 `scripts/xtrainer/run_real.py` 打开 top、left_wrist、gelsight，不打开 right_wrist，不下发右臂动作。
+
+GelSight 设备必须直接输出 320×240；尺寸不符时读取报错，不做缩放，避免真机画面和训练数据的处理方式不同。
 
 完成标准：同一次观测里三张图的时间差在一个控制周期内，GelSight 的分辨率与任务 0 一致。
 

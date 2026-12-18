@@ -1,6 +1,6 @@
 """Save the three camera images exactly as Pi05 receives them, next to training frames.
 
-Opens only the RealSense cameras (no arms, no grippers). The live images go through the
+Opens only the top and left-wrist RealSense cameras and the GelSight (no arms, no grippers). The live images go through the
 same transform run_real / run_real_planner apply before sending to the policy
 (``policy_images``), so the output shows what the model actually sees.
 
@@ -23,7 +23,7 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-CAMS = ("top", "left_wrist", "right_wrist")
+CAMS = ("top", "left_wrist", "gelsight")
 
 
 def load_run_real():
@@ -35,12 +35,13 @@ def load_run_real():
 
 
 def live_images(args) -> dict[str, np.ndarray]:
+    from deploy.xtrainer.real.hardware.gelsight_camera import GelSightCamera
     from deploy.xtrainer.real.hardware.realsense_camera import build_xtrainer_cameras
 
     run_real = load_run_real()
-    run_real.set_rotate_right_wrist(args.rotate_right_wrist)
-    cameras = build_xtrainer_cameras(top_serial=args.top_serial, left_wrist_serial=args.left_wrist_serial,
-                                     right_wrist_serial=args.right_wrist_serial)
+    cameras = build_xtrainer_cameras(top_serial=args.top_serial, left_wrist_serial=args.left_wrist_serial)
+    cameras.pop("right_wrist")
+    cameras["gelsight"] = GelSightCamera(source=args.gel_camera)
     try:
         observation = {}
         for name, camera in cameras.items():
@@ -57,7 +58,8 @@ def dataset_images(root: Path, episode: int, t: float) -> dict[str, np.ndarray]:
 
     eps = pd.concat(pd.read_parquet(f) for f in sorted(root.glob("meta/episodes/*/*.parquet")))
     row = eps.set_index("episode_index").loc[episode]
-    fps = json.loads((root / "meta/info.json").read_text())["fps"]
+    info = json.loads((root / "meta/info.json").read_text())
+    fps = info["fps"]
     out = {}
     for cam in CAMS:
         key = f"videos/observation.images.{cam}/"
@@ -65,7 +67,8 @@ def dataset_images(root: Path, episode: int, t: float) -> dict[str, np.ndarray]:
         start = float(row[key + "from_timestamp"]) + min(t, row["length"] / fps - 0.1)
         raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-ss", f"{start:.3f}", "-i", str(path), "-frames:v", "1",
                               "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
-        out[cam] = np.frombuffer(raw, np.uint8).reshape(480, 640, 3)
+        height, width, _ = info["features"][f"observation.images.{cam}"]["shape"]
+        out[cam] = np.frombuffer(raw, np.uint8).reshape(height, width, 3)
     return out
 
 
@@ -75,16 +78,14 @@ def main():
     ap.add_argument("--episode", type=int, default=0)
     ap.add_argument("--time", type=float, default=12.0, help="seconds into the episode for the training frame")
     ap.add_argument("--out", type=Path, default=ROOT / "outputs/xtrainer/camera_check.jpg")
-    from deploy.xtrainer.real.hardware.realsense_camera import (
-        LEFT_WRIST_CAMERA_SERIAL, RIGHT_WRIST_CAMERA_SERIAL, TOP_CAMERA_SERIAL)
+    from deploy.xtrainer.real.hardware.realsense_camera import LEFT_WRIST_CAMERA_SERIAL, TOP_CAMERA_SERIAL
     ap.add_argument("--top-serial", default=TOP_CAMERA_SERIAL)
     ap.add_argument("--left-wrist-serial", default=LEFT_WRIST_CAMERA_SERIAL)
-    ap.add_argument("--right-wrist-serial", default=RIGHT_WRIST_CAMERA_SERIAL)
-    ap.add_argument("--rotate-right-wrist", action="store_true",
-                    help="same switch as run_real / run_real_planner")
+    ap.add_argument("--gel-camera", default=0, type=lambda v: int(v) if v.isdigit() else v,
+                    help="GelSight OpenCV source, same as run_real --gel-camera")
     args = ap.parse_args()
 
-    live = "live (policy input, right rotated)" if args.rotate_right_wrist else "live (policy input)"
+    live = "live (policy input)"
     rows = [(live, live_images(args)),
             (f"train ep{args.episode} t={args.time:g}s", dataset_images(args.dataset.expanduser(), args.episode, args.time))]
     w, h = 320, 240

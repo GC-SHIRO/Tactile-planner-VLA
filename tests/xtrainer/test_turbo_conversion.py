@@ -48,7 +48,7 @@ def test_streaming_output_and_order(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "lerobot.datasets.lerobot_dataset", module)
     monkeypatch.setitem(sys.modules, "lerobot.configs", config)
     args = turbo.parse_args(["--raw-root", str(source), "--output", str(output), "--task", "pick",
-                             "--workers", "3", "--prefetch", "2"])
+                             "--fps", "21", "--workers", "3", "--prefetch", "2"])
     turbo.convert(args)
     assert output.is_dir()
     assert events == ["save", "save", "finalize"]
@@ -61,7 +61,13 @@ def test_missing_frame_rejected_before_output(tmp_path):
     source, output = tmp_path / "raw", tmp_path / "v3"
     recording(source)
     (source / "episode_a/observation/10.pkl").unlink()
-    args = turbo.parse_args(["--raw-root", str(source), "--output", str(output), "--task", "pick"])
+    args = turbo.parse_args(["--raw-root", str(source), "--output", str(output), "--task", "pick",
+                             "--fps", "21"])
     with pytest.raises(ValueError, match="Missing observation"):
         turbo.convert(args)
     assert not output.exists()
+
+
+def test_fps_is_required(tmp_path):
+    with pytest.raises(SystemExit):
+        turbo.parse_args(["--raw-root", str(tmp_path), "--output", str(tmp_path / "v3"), "--task", "pick"])

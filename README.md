@@ -62,11 +62,13 @@ bash tools/download_pi05_weights_modelscope.sh              # 或用 ModelScope
 ```text
 collect_data/<episode_id>/
 ├── observation/<frame_id>.pkl   # joint_positions = 状态，control = 动作
-├── topImg/  leftImg/  rightImg/<frame_id>.jpg
+├── topImg/  leftImg/<frame_id>.jpg
+├── gel1Img/<frame_id>.jpg       # GelSight，320×240 RGB，目录名可用 --gel-dir 改
+└── rightImg/<frame_id>.jpg      # 这一版不使用
 ```
 
-> 采集程序实际约 **21 Hz**，不是 30。转换时用 `--fps 21`，真机 `--control-hz` 默认也是 21。
-> 早期按 30 转换的数据集只需要修正时间轴（Box_280 已改）。
+> 这一版的控制和训练频率统一为 **21 Hz**。转换时必须显式传真实的采集频率 `--fps`（采集程序约 21 Hz）；真机 `--control-hz` 默认也是 21。
+> 采集频率不是 21 Hz 的数据（例如 42 Hz 的 `cup_top_1216`）先按 5.3 降采样到 21 Hz。早期按 30 转换的数据集只需要修正时间轴（Box_280 已改）。
 
 本仓库的硬件检查脚本：`python scripts/xtrainer/check_real_hardware.py --help`。加 `--execute` 会实际移动关节和夹爪。
 
@@ -79,6 +81,8 @@ python scripts/xtrainer/convert_raw_to_lerobot.py \
 ```
 
 - `--output` 必须是一个新目录。默认输出视频，加 `--images` 改为存图片。一次转换只对应一个任务描述。
+- `--fps` 必填，填原始帧的真实采集频率；填错会让时间轴被拉长或压缩，后续重采样也无法发现。
+- GelSight 默认从 `gel1Img/` 读取，用 `--gel-dir` 指定其他目录名；每帧必须是 320×240。
 - 缺少图像、帧号不连续或维度不对时会报错。只处理可信来源的 pickle。
 
 **Turbo 版**（数据量大时使用）。它多线程读图、在内存中直接编码 H.264，只能输出视频；其余与普通版相同：
@@ -101,7 +105,7 @@ python tools/transform_xtrainer_dataset_images.py \
 
 - 需要 `ffmpeg`、`ffprobe`（支持 libx264）。只支持 v3.0 视频数据集。
 - 纠正记录写入 `meta/xtrainer_camera_orientation.json`，同一数据集不会被重复翻转。
-- **未做纠正的数据集（如 Box_280）训练出的模型，部署时必须加 `--rotate-right-wrist`；纠正过的不加。** 这一版的真机客户端不再使用右手相机。
+- 这一版不使用右手相机，真机客户端也没有 `--rotate-right-wrist` 参数。双臂旧检查点（如 Box_280）需要用 `main` 分支部署。
 
 ### 5.2 子任务标注（planner 用）
 
@@ -109,19 +113,21 @@ python tools/transform_xtrainer_dataset_images.py \
 其中的 `text` 同时用作数据集 task、Pi05 的 prompt 和 planner 的输出，三处必须逐字一致；开始标注后不要再改。
 标注流程见 [doc/fold_box_pipeline.md](doc/fold_box_pipeline.md) 第 3 节。
 
-### 5.3 把数据集采样到 30 Hz
+### 5.3 把数据集降采样到 21 Hz
 
-`tools/dataset_fixes/lerobot_v3_resample_fps.py` 按真实时间取样，不把时间轴拉长。输出帧对应 `0, 1/30, 2/30, ...` 秒，每帧取源数据里最近的一帧，并重新编码视频。`cup_top_1216` 是 42 Hz，1171 帧会变成 836 帧。
+`tools/dataset_fixes/lerobot_v3_resample_fps.py` 按真实时间取样，不把时间轴拉长。输出帧对应 `0, 1/21, 2/21, ...` 秒，每帧取源数据里最近的一帧，并重新编码视频。`cup_top_1216` 是 42 Hz，1171 帧会变成 586 帧（隔一帧取一帧）。
 
 ```bash
 hf download ShiroAkiyama/cup_top_1216 --repo-type dataset --local-dir /data/xtrainer/cup_top_1216
 python tools/dataset_fixes/lerobot_v3_resample_fps.py \
-  --input /data/xtrainer/cup_top_1216 --output /data/xtrainer/cup_top_1216_30hz \
-  --fps 30 --repo-id ShiroAkiyama/cup_top_1216_30hz
+  --input /data/xtrainer/cup_top_1216 --output /data/xtrainer/cup_top_1216_21hz \
+  --fps 21 --repo-id ShiroAkiyama/cup_top_1216_21hz
 ```
 
+- 只支持降采样。目标频率高于源频率时直接报错，因为升采样只会重复帧。
+- 工具相信 `meta/info.json` 里的 fps 就是真实采集频率；转换时 `--fps` 填错，这里无法发现。
 - `--output` 必须是新目录。编码为 H.264、CRF 18。三路画面都会重编码，时间和磁盘占用都比较大。
-- 只改时间戳、不丢帧的旧脚本是 `tools/dataset_fixes/lerobot_v3_refps.py`（写死 30→21）。30 Hz 训练数据不要用那个脚本。
+- 只改时间戳、不丢帧的旧脚本是 `tools/dataset_fixes/lerobot_v3_refps.py`（写死 30→21），只用于"按 30 转换、实际 21 Hz"的旧数据集。
 
 ## 6. Pi05 训练
 
@@ -182,13 +188,13 @@ python scripts/xtrainer/serve_mock_policy.py --host 0.0.0.0 --port 8000   # 只�
 
 ```bash
 python scripts/xtrainer/run_real.py --host 127.0.0.1 --port 8000 \
-  --task "Tighten the cup lid." --control-hz 30 --action-horizon 32 --max-steps 1000 \
+  --task "Tighten the cup lid." --control-hz 21 --action-horizon 32 --max-steps 1000 \
   --execute [--gel-camera 0] [--bin-gripper]
 ```
 
 - 加 `--execute` 才会使能并移动左臂。执行前清空工作区，确认急停可用。这一版不下发右臂和右夹爪。
-- `--control-hz` 默认 30，对应 5.3 采样后的数据集。必须与训练数据的 fps 一致，否则动作会被加速或放慢。非 RTC 模式下，服务端预测 50 步，客户端执行前 32 步后再取一次观测。
-- `--gel-camera` 是 GelSight 的 OpenCV 设备号或设备路径，读出的画面会变成 320×240 RGB，不额外旋转。`--bin-gripper` 把低于 0.5 的左夹爪值当作闭合，逐步关到 0。
+- `--control-hz` 默认 21。必须与训练数据的 fps 一致，否则动作会被加速或放慢。非 RTC 模式下，服务端预测 50 步，客户端执行前 32 步后再取一次观测。
+- `--gel-camera` 是 GelSight 的 OpenCV 设备号或设备路径，设备必须直接输出 320×240，尺寸不符时报错而不是缩放；画面转成 RGB，不额外旋转。`--bin-gripper` 把低于 0.5 的左夹爪值当作闭合，逐步关到 0。
 - 默认开启关节和夹爪的 EMA 滤波（`--joint-ema-alpha 0.25`，`--no-ema` 关闭）；关节变化限制默认关闭（`--max-joint-delta`、`--max-gripper-delta`）。
 - 臂 IP、夹爪串口和相机序列号都通过命令行设置。`--log-control` 记录控制轨迹。完整参数见 `--help`。
 
@@ -204,7 +210,7 @@ python scripts/xtrainer/run_real_planner.py --planner-only --planner-log \
   --planner-api-base http://192.168.20.20:8000/v1
 # 2) 真机：run_real.py 的参数照常可用
 python scripts/xtrainer/run_real_planner.py --execute --host 192.168.20.20 --port 8001 \
-  --planner-api-base http://192.168.20.20:8000/v1 --rotate-right-wrist --bin-gripper --planner-log
+  --planner-api-base http://192.168.20.20:8000/v1 --bin-gripper --planner-log
 ```
 
 | 命令 | 作用 |
@@ -234,7 +240,7 @@ planner 参数：`--planner-model`（默认 `planner`）、`--planner-prompt`、
 | CUDA 不可用 / TorchCodec 导入失败 | `nvidia-smi`、是否误装了 CPU wheel、Torch 配套版本、FFmpeg |
 | tokenizer 下载返回 401/403 | 模型页面授权与登录状态 |
 | 数据集被拒绝 | v3 元信息、7 维向量、`top` / `left_wrist` / `gelsight`、GelSight 为 240×320、`q01/q99` |
-| 真机动作异常 | 任务文本、GelSight 设备号、`--control-hz` 是否为 30、状态和动作顺序 |
+| 真机动作异常 | 任务文本、GelSight 设备号、`--control-hz` 是否为 21、状态和动作顺序 |
 | planner 连接报代理错误 | 终端设置了 `all_proxy` 时用 `env -u all_proxy ...` |
 
 ```bash

@@ -69,3 +69,16 @@ def test_resume_contract(tmp_path):
         path.write_text(json.dumps(invalid))
         with pytest.raises(ValueError):
             validate_resume(path)
+
+
+def test_resume_rejects_gelsight_without_shape(tmp_path):
+    features = {key: {"shape": [3, 480, 640]} for key in CAMERA_KEYS}
+    features[CAMERA_KEYS[-1]] = {}
+    features["observation.state"] = {"shape": [STATE_DIM]}
+    cfg = {"policy": {"type": "pi05", "input_features": features,
+                      "output_features": {"action": {"shape": [STATE_DIM]}},
+                      "action_feature_names": JOINT_NAMES}}
+    path = tmp_path / "train_config.json"
+    path.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError, match="gelsight"):
+        validate_resume(path)

@@ -111,7 +111,8 @@ def parse_args(argv=None):
     parser.add_argument("--output", required=True)
     parser.add_argument("--repo-id", default="xtrainer/pi05")
     parser.add_argument("--task", required=True)
-    parser.add_argument("--fps", type=int, default=30)
+    parser.add_argument("--fps", type=int, required=True,
+                        help="Real recording rate of the raw frames (X-trainer collector: 21)")
     parser.add_argument("--gel-dir", default="gel1Img",
                         help="Episode subdirectory of GelSight RGB frames (default: gel1Img)")
     parser.add_argument("--workers", type=int, default=4, help="Parallel raw frame reader threads")

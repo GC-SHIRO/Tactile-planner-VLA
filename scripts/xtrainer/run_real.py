@@ -33,7 +33,7 @@ from deploy.xtrainer.real.environment import (
     TOP_IMAGE_KEY,
 )
 from deploy.xtrainer.real.hardware.gelsight_camera import GelSightCamera
-from deploy.xtrainer.real.hardware.dobot_xtrainer import XTrainerDobotArm
+from deploy.xtrainer.real.hardware.dobot_xtrainer import DEFAULT_CONTROL_HZ, XTrainerDobotArm
 from deploy.xtrainer.real.hardware.feetech import (
     XTrainerFeetechGripper,
     XTrainerFeetechGripperConfig,
@@ -50,7 +50,7 @@ ACTION_DIM = 7
 GRIPPER_ACTION_INDICES = (6,)
 BIN_GRIPPER_THRESHOLD = 0.5
 # Normalized gripper movement per control step while --bin-gripper is active.
-# At the default 30 Hz this takes about two thirds of a second to travel the full [1, 0] range.
+# At the default 21 Hz this takes about one second to travel the full [1, 0] range.
 BIN_GRIPPER_CLOSE_STEP = 0.05
 DEFAULT_CONTROL_LOG_DIR = REPO_ROOT / "outputs" / "xtrainer" / "control_logs"
 _LOGGER = logging.getLogger(__name__)
@@ -171,17 +171,9 @@ def _flip_vertical(image: np.ndarray) -> np.ndarray:
 def _flip_horizontal(image: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(image[:, ::-1])
 
-# The X-trainer collector (X-Trainer-Data-tui) saves the top and right-wrist images rotated by
-# 180 degrees and the left-wrist image unrotated. Datasets that skipped the README 5.2 correction
-# (e.g. Box_280) therefore hold a rotated right wrist, so the live right-wrist image must be rotated
-# too: pass --rotate-right-wrist for checkpoints trained on such datasets. Off by default.
-_ROTATE_RIGHT_WRIST = False
-
-
-def set_rotate_right_wrist(enabled: bool) -> None:
-    global _ROTATE_RIGHT_WRIST
-    _ROTATE_RIGHT_WRIST = bool(enabled)
-    _LOGGER.info("Right-wrist image rotation (180 deg) %s", "ON" if _ROTATE_RIGHT_WRIST else "OFF")
+# The X-trainer collector (X-Trainer-Data-tui) saves the top image rotated by 180 degrees, so
+# policy_images rotates the live top image the same way. Left-wrist and GelSight images are sent
+# unrotated, as they are recorded.
 
 
 def _rotate_180(image: np.ndarray) -> np.ndarray:
@@ -377,8 +369,8 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--task", default="pick up the object")
     parser.add_argument("--action-horizon", type=int, default=32)
-    parser.add_argument("--control-hz", type=float, default=30.0,
-                        help="Control rate. Use 30 to match a dataset resampled to 30 Hz")
+    parser.add_argument("--control-hz", type=float, default=DEFAULT_CONTROL_HZ,
+                        help="Control rate. Must equal the training dataset fps (21 Hz)")
     parser.add_argument("--max-steps", type=int, default=1000)
     parser.add_argument(
         "--left-robot-ip", "--left-arm-ip", dest="left_robot_ip", default="192.168.5.1"
@@ -481,10 +473,6 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
         action="store_true",
         help="Explicitly allow enabling and moving the real robot",
     )
-    parser.add_argument("--rotate-right-wrist", action="store_true",
-                        help="Rotate the right-wrist image 180 deg before sending it to the policy, matching "
-                             "datasets recorded by the X-trainer collector without the README 5.2 correction "
-                             "(e.g. Box_280). Off by default (raw image, as for corrected datasets).")
     parser.add_argument("--no-ema", action="store_true", help="Disable joint and gripper EMA filtering")
     parser.add_argument("--joint-ema-alpha", type=float, default=0.25,
                         help="Joint EMA weight in (0, 1]; smaller values smooth more and add lag")
@@ -536,7 +524,6 @@ async def run(
     environment: Any | None = None,
 ) -> None:
     _validate_args(args)
-    set_rotate_right_wrist(getattr(args, "rotate_right_wrist", False))
     if not args.execute:
         raise RuntimeError("Real-robot motion is disabled; pass --execute only after completing safety checks")
 

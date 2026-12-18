@@ -118,7 +118,8 @@ def main():
     parser.add_argument("--output", required=True)
     parser.add_argument("--repo-id", default="xtrainer/pi05")
     parser.add_argument("--task", required=True)
-    parser.add_argument("--fps", type=int, default=30)
+    parser.add_argument("--fps", type=int, required=True,
+                        help="Real recording rate of the raw frames (X-trainer collector: 21)")
     parser.add_argument("--images", action="store_true", help="Store images instead of encoded videos")
     parser.add_argument("--gel-dir", default=DEFAULT_GEL_DIR,
                         help="Episode subdirectory of GelSight RGB frames (default: gel1Img)")

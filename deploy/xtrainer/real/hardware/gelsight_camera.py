@@ -1,7 +1,8 @@
 """GelSight RGB capture for the Vision-Direct client.
 
-The sensor is read as a camera and stored the way the dataset stores it:
-320x240 RGB, in the device's own orientation.
+The sensor is read as a camera and must deliver what the dataset stores:
+320x240 RGB, in the device's own orientation. Frames of any other size are rejected rather
+than resized, so the policy never sees an image processed differently from its training data.
 """
 from __future__ import annotations
 
@@ -76,12 +77,14 @@ def _read_rgb_frame(capture, width: int, height: int) -> np.ndarray:
     image = np.asarray(frame)
     if image.ndim != 3 or image.shape[2] != 3:
         raise RuntimeError(f"GelSight frame must be HxWx3, got {image.shape}")
-    image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
     if image.shape[0] != height or image.shape[1] != width:
-        image = cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA)
+        raise RuntimeError(
+            f"GelSight frame is {image.shape[1]}x{image.shape[0]}, expected {width}x{height}; "
+            "configure the device for the recorded resolution instead of resizing"
+        )
     if image.dtype != np.uint8:
-        image = image.astype(np.uint8, copy=False)
-    return np.ascontiguousarray(image)
+        raise RuntimeError(f"GelSight frame must be uint8, got {image.dtype}")
+    return np.ascontiguousarray(cv2.cvtColor(image, cv2.COLOR_BGR2RGB))
 
 
 def _release(capture) -> None:

@@ -54,7 +54,7 @@ def validate_resume(checkpoint):
     gel = features.get(CAMERA_KEYS[-1], {}).get("shape")
     if cameras != list(CAMERA_KEYS) or saved.get("rename_map"):
         raise ValueError("Resume checkpoint must use top, left_wrist, gelsight in that order and no rename_map")
-    if list(gel) not in (GEL_SHAPE, [3, 240, 320]):
+    if not isinstance(gel, list) or gel not in (GEL_SHAPE, [3, 240, 320]):
         raise ValueError(f"Resume checkpoint gelsight must be 320×240, got {gel}")
     if (policy.get("type") != "pi05"
             or features.get("observation.state", {}).get("shape") not in ([STATE_DIM], [policy.get("max_state_dim", 32)])

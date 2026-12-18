@@ -1,5 +1,7 @@
 # 折纸盒长任务：从环境到真机部署全流程
 
+> 本文记录的是双臂 14 维、三路 RealSense 的 Box_280 流程，对应 `main` 分支。当前 Vision-Direct 版本只用左臂，相机是 top、left_wrist、gelsight，`--rotate-right-wrist` 等双臂参数已经去掉，见 [vision_direct.md](vision_direct.md) 和 README。
+
 本文按顺序走一遍完整流程：每一步做什么、用什么命令、做完怎么检查。参数细节和设计原因不在这里重复，见：
 
 - [README.md](../README.md)：Pi05 环境、转换、训练、服务、真机客户端的完整参数
