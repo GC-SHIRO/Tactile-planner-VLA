@@ -366,10 +366,16 @@ class App:
         self.next_query_at = time.monotonic() + self.settings.interval_s
         frame = None
         if obs is not None and self.log_dir is not None:
-            frame = f"frames/e{self.episode:02d}_q{self.n_query:04d}.jpg"
-            await asyncio.to_thread(save_jpeg, obs[self.settings.camera_key], self.log_dir / frame)
+            frames = []
+            for key in self.settings.camera_keys:
+                name = key.rsplit(".", 1)[-1]
+                rel = f"frames/e{self.episode:02d}_q{self.n_query:04d}_{name}.jpg"
+                await asyncio.to_thread(save_jpeg, obs[key], self.log_dir / rel)
+                frames.append(rel)
+            frame = frames[0] if frames else None
         self.record("query", query=self.n_query, kind=step.kind, task_before=step.task_before, task=step.task,
-                    reply=step.reply, latency_s=round(step.latency_s, 3), error=step.error, frame=frame)
+                    reply=step.reply, latency_s=round(step.latency_s, 3), error=step.error, frame=frame,
+                    frames=frames if obs is not None and self.log_dir is not None else None)
         reply = step.reply if isinstance(step.reply, dict) else {}
         head = f"[planner #{self.n_query} {step.latency_s:.2f}s]"
         if step.kind == "error":

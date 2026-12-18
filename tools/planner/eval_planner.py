@@ -34,7 +34,7 @@ COLORS = ["#4e79a7", "#f28e2b", "#e15759", "#76b7b2", "#59a14f", "#edc948", "#b0
 
 
 def run_episode(planner, settings, ep, fps, max_queries: int | None = None, ignore_done: bool = False) -> list[dict]:
-    video = EpisodeVideo(ep, fps)
+    videos = {key: EpisodeVideo(ep, fps, key) for key in settings.camera_keys}
     gen = planner.client.generate_json
     session = PlannerSession(planner, settings)
     t, recs = 0.0, []
@@ -43,7 +43,7 @@ def run_episode(planner, settings, ep, fps, max_queries: int | None = None, igno
             f = round(t * fps)
             if f > ep.length - 1 or (max_queries and len(recs) >= max_queries):
                 break
-            obs = {settings.camera_key: video.get(f)}
+            obs = {key: video.get(f) for key, video in videos.items()}
             rec = {"t": round(t, 3), "frame": f, "label": ep.labels[f], "task_before": session.task}
             step = session.query(obs)
             rec.update(latency_s=round(step.latency_s, 3), raw=step.reply, error=step.error)
@@ -64,7 +64,8 @@ def run_episode(planner, settings, ep, fps, max_queries: int | None = None, igno
             t += step.latency_s + settings.interval_s
     finally:
         planner.client.generate_json = gen
-        video.close()
+        for video in videos.values():
+            video.close()
     return recs
 
 
@@ -138,7 +139,7 @@ def timeline_png(path: Path, recs, ep, fps, instructions, goal):
 def evaluate(args) -> None:
     settings = load_settings(args.prompt)
     manifest = json.loads(Path(args.split).expanduser().read_text(encoding="utf-8"))
-    ds = load_dataset(args.root, settings.camera_key)
+    ds = load_dataset(args.root, settings.camera_keys)
     eps = args.episodes or manifest["val_episodes"]
     if args.limit:
         eps = eps[: args.limit]

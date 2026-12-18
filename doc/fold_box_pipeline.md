@@ -196,7 +196,7 @@ python tools/planner/train_planner_lora.py merge --model ~/models/Qwen3.5-4B \
 ```bash
 # 终端 1（qwen35-serve，建议 tmux vllm）
 vllm serve ~/planner/runs/v2/merged --served-model-name planner --port 8000 \
-  --max-model-len 8192 --limit-mm-per-prompt '{"image": 5}' --gpu-memory-utilization 0.6
+  --max-model-len 8192 --limit-mm-per-prompt '{"image": 8}' --gpu-memory-utilization 0.6
 
 # 终端 2（qwen35-train）
 python tools/planner/eval_planner.py parity --data ~/planner/sft_v2 --model ~/models/Qwen3.5-4B \

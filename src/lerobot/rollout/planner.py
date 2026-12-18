@@ -37,6 +37,7 @@ from lerobot.annotations.steerable_pipeline.vlm_client import VlmClient, make_vl
 from lerobot.datasets.utils import DEFAULT_TASKS_PATH
 from lerobot.inference import EXTERNAL_HISTORY_DEFAULT, PlannerReply, PolicyQuery, QueryKind
 from lerobot.processor import RenderRuntimeMessagesStep
+from lerobot.rollout.planner_images import select_planner_images
 from lerobot.utils.constants import MESSAGES_RENDERED, QUERY_KIND, QUERY_TEXT
 
 logger = logging.getLogger(__name__)
@@ -90,6 +91,8 @@ class PlannerConfig(VlmConfig):
     instructions: list[str] = field(default_factory=list)
     history: int = EXTERNAL_HISTORY_DEFAULT
     log_path: str | None = None
+    # Ordered observation keys. When set, these replace the single ``camera_key`` filter.
+    camera_keys: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.history < 0:
@@ -233,15 +236,19 @@ class VlmPlanner:
         return "\n".join(lines)
 
     def observation_blocks(self, label: str, obs_processed: dict) -> list[dict]:
-        """One label, then a caption and an image per selected camera."""
+        """One label, then a caption and an image per selected camera, in camera order."""
         blocks = [text_block(label)]
-        for key, value in obs_processed.items():
-            if self.config.camera_key is not None and key != self.config.camera_key:
-                continue
-            if isinstance(value, np.ndarray) and value.ndim == 3:
-                blocks.append(text_block(f"Camera: {key}"))
-                blocks.append({"type": "image", "image": Image.fromarray(value)})
+        for key, value in select_planner_images(obs_processed, self._camera_keys()):
+            blocks.append(text_block(f"Camera: {key}"))
+            blocks.append({"type": "image", "image": Image.fromarray(value)})
         return blocks
+
+    def _camera_keys(self) -> list[str] | None:
+        if self.config.camera_keys:
+            return list(self.config.camera_keys)
+        if self.config.camera_key is not None:
+            return [self.config.camera_key]
+        return None
 
     def parse_reply(self, reply: object, query: PolicyQuery, task: str) -> PlannerReply:
         """The reply field as text; a next-subtask reply of ``done`` marks the goal completed."""

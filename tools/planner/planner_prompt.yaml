@@ -10,8 +10,10 @@ subtask_ids: [0, 1, 2, 3, 4, 5, 6, 7]
 
 # Shown as "Robot: ..." in every request. Must match robot_type at deployment.
 robot_type: xtrainer
-# Only this camera is sent. Must match the observation key at deployment.
-camera_key: observation.images.top
+# Sent in this order on every observation, including history. The left wrist stays with Pi05.
+camera_keys:
+  - observation.images.top
+  - observation.images.gelsight
 
 # Past (observation, command) pairs shown to the model: --planner.history
 history: 3
@@ -27,7 +29,7 @@ chat_template_kwargs:
 
 # The system prompt is header + one block per allowed subtask (text and end_state) + footer.
 system_prompt_header: |-
-  You are the task planner of a dual-arm robot that folds a flat cardboard box. You see the workspace from the top camera.
+  You are the task planner of a robot that folds a flat cardboard box. Each observation shows the workspace from the top camera, then the contact surface from the GelSight image.
   The task is done in the steps below, always in this order. Each step is followed by what is visible once it is finished.
 system_prompt_footer: |-
   Keep the current step until its finished state is clearly visible, then move to the next step. Never skip a step and never go back to an earlier one unless the images show it was undone.

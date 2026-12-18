@@ -33,7 +33,7 @@ class Settings:
     instructions: list[str]
     end_states: dict[str, str]
     robot_type: str
-    camera_key: str
+    camera_keys: tuple[str, ...]
     history: int
     interval_s: float
     latency_s: tuple[float, float]
@@ -62,7 +62,7 @@ def load_settings(path: str | Path = DEFAULT_PROMPT) -> Settings:
         instructions=instructions,
         end_states=end_states,
         robot_type=cfg["robot_type"],
-        camera_key=cfg["camera_key"],
+        camera_keys=_camera_keys(cfg),
         history=int(cfg["history"]),
         interval_s=float(cfg["interval_s"]),
         latency_s=tuple(float(x) for x in cfg["latency_s"]),
@@ -71,6 +71,18 @@ def load_settings(path: str | Path = DEFAULT_PROMPT) -> Settings:
         chat_template_kwargs=dict(cfg.get("chat_template_kwargs") or {}),
         system_prompt=system_prompt,
     )
+
+
+def _camera_keys(cfg: dict) -> tuple[str, ...]:
+    if cfg.get("camera_keys"):
+        keys = tuple(cfg["camera_keys"])
+    elif cfg.get("camera_key"):
+        keys = (cfg["camera_key"],)
+    else:
+        raise ValueError("planner prompt needs camera_keys")
+    if not keys or any(not isinstance(key, str) or not key for key in keys):
+        raise ValueError(f"camera_keys must be non-empty observation keys, got {keys!r}")
+    return keys
 
 
 PROXY_ENV_VARS = ("all_proxy", "http_proxy", "https_proxy")
@@ -122,7 +134,8 @@ def make_planner(settings: Settings, *, api_base: str = "http://localhost:8000/v
         request_max_retries=0,
         max_new_tokens=settings.max_new_tokens,
         temperature=settings.temperature,
-        camera_key=settings.camera_key,
+        camera_key=settings.camera_keys[0],
+        camera_keys=list(settings.camera_keys),
         chat_template_kwargs=settings.chat_template_kwargs or None,
         system_prompt=settings.system_prompt,
         instructions=list(settings.instructions),
@@ -224,8 +237,7 @@ class Episode:
     index: int
     length: int
     labels: list[str]  # task text per frame
-    video_path: Path
-    from_ts: float
+    clips: dict[str, tuple[Path, float]]
 
 
 @dataclass
@@ -235,7 +247,7 @@ class DatasetIndex:
     episodes: dict[int, Episode]
 
 
-def load_dataset(root: str | Path, camera_key: str) -> DatasetIndex:
+def load_dataset(root: str | Path, camera_keys: str | tuple[str, ...]) -> DatasetIndex:
     root = Path(root)
     info = json.loads((root / "meta" / "info.json").read_text())
     fps = float(info["fps"])
@@ -252,7 +264,8 @@ def load_dataset(root: str | Path, camera_key: str) -> DatasetIndex:
         ignore_index=True,
     ).sort_values(["episode_index", "frame_index"])
     groups = {int(e): g["task_index"].to_numpy() for e, g in data.groupby("episode_index")}
-    vk = f"videos/{camera_key}"
+    if isinstance(camera_keys, str):
+        camera_keys = (camera_keys,)
     episodes = {}
     for r in eps.to_dict("records"):
         e = int(r["episode_index"])
@@ -260,15 +273,19 @@ def load_dataset(root: str | Path, camera_key: str) -> DatasetIndex:
         task_idx = groups[e]
         if len(task_idx) != length:
             raise ValueError(f"episode {e}: {len(task_idx)} data rows but length {length}")
-        video = root / info["video_path"].format(
-            video_key=camera_key, chunk_index=int(r[f"{vk}/chunk_index"]), file_index=int(r[f"{vk}/file_index"])
-        )
+        clips = {}
+        for camera_key in camera_keys:
+            vk = f"videos/{camera_key}"
+            clips[camera_key] = (
+                root / info["video_path"].format(
+                    video_key=camera_key,
+                    chunk_index=int(r[f"{vk}/chunk_index"]),
+                    file_index=int(r[f"{vk}/file_index"]),
+                ),
+                float(r[f"{vk}/from_timestamp"]),
+            )
         episodes[e] = Episode(
-            index=e,
-            length=length,
-            labels=[task_text[int(t)] for t in task_idx],
-            video_path=video,
-            from_ts=float(r[f"{vk}/from_timestamp"]),
+            index=e, length=length, labels=[task_text[int(t)] for t in task_idx], clips=clips,
         )
     return DatasetIndex(root=root, fps=fps, episodes=episodes)
 
@@ -276,16 +293,20 @@ def load_dataset(root: str | Path, camera_key: str) -> DatasetIndex:
 class EpisodeVideo:
     """Forward-only frame access for one episode inside a concatenated LeRobot mp4."""
 
-    def __init__(self, ep: Episode, fps: float):
+    def __init__(self, ep: Episode, fps: float, camera_key: str | None = None):
         self.ep = ep
         self.fps = fps
         import av  # only the dataset tools decode video; the robot PC need not have PyAV
 
-        self.container = av.open(str(ep.video_path))
+        if camera_key is None:
+            camera_key = next(iter(ep.clips))
+        video_path, from_ts = ep.clips[camera_key]
+        self.from_ts = from_ts
+        self.container = av.open(str(video_path))
         self.stream = self.container.streams.video[0]
         self.stream.thread_type = "AUTO"
         self.tb = self.stream.time_base
-        self.container.seek(max(0, int(ep.from_ts / self.tb)), stream=self.stream, backward=True)
+        self.container.seek(max(0, int(self.from_ts / self.tb)), stream=self.stream, backward=True)
         self._frames = self.container.decode(self.stream)
         self._idx = -1
         self._frame = None
@@ -299,7 +320,7 @@ class EpisodeVideo:
                 frame = next(self._frames)
             except StopIteration:
                 raise ValueError(f"episode {self.ep.index}: video ended before frame {idx}") from None
-            i = round((float(frame.pts * self.tb) - self.ep.from_ts) * self.fps)
+            i = round((float(frame.pts * self.tb) - self.from_ts) * self.fps)
             if i < 0:
                 continue
             self._idx, self._frame = i, frame
@@ -318,7 +339,8 @@ def deploy_flags(settings: Settings, api_base: str, model_id: str = "planner") -
         f"--planner.model_id={model_id}",
         "--planner.auto_serve=false",
         f"--planner.history={settings.history}",
-        f"--planner.camera_key={settings.camera_key}",
+        f"--planner.camera_key={settings.camera_keys[0]}",
+        f"--planner.camera_keys={json.dumps(list(settings.camera_keys))}",
         f"--planner.temperature={settings.temperature}",
         f"--planner.max_new_tokens={settings.max_new_tokens}",
         f"--planner.chat_template_kwargs='{json.dumps(settings.chat_template_kwargs)}'",
@@ -334,7 +356,7 @@ def main() -> None:
     args = ap.parse_args()
     s = load_settings(args.prompt)
     print("goal:", s.goal)
-    print("robot_type:", s.robot_type, "| camera:", s.camera_key, "| history:", s.history,
+    print("robot_type:", s.robot_type, "| cameras:", list(s.camera_keys), "| history:", s.history,
           "| interval_s:", s.interval_s)
     print("\n── system prompt ──\n" + s.system_prompt)
     print("\n── instructions ──")

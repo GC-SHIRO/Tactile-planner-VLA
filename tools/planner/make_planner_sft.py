@@ -94,10 +94,12 @@ def episode_samples(planner, settings, ep, fps, frames: list[int], dones: list[i
         hist = seq[lo:k]
         set_assessments(planner, [{"scene": targets[j]["scene"], "verdict": targets[j]["previous_command"]}
                                   for j in range(lo, k)])
-        query = subtask_query(settings.goal, tuple(({settings.camera_key: DUMMY}, lab) for _, lab in hist))
+        dummy = {key: DUMMY for key in settings.camera_keys}
+        query = subtask_query(settings.goal, tuple((dummy, lab) for _, lab in hist))
         task = prev if k else settings.goal
-        messages = planner.build_messages({settings.camera_key: DUMMY}, query, task)
-        image_paths = [frame_path(ep.index, hf) for hf, _ in hist] + [frame_path(ep.index, f)]
+        messages = planner.build_messages(dict(dummy), query, task)
+        image_paths = [frame_path(ep.index, key, hf) for hf, _ in hist for key in settings.camera_keys]
+        image_paths += [frame_path(ep.index, key, f) for key in settings.camera_keys]
         messages = attach_images(messages, image_paths)
         samples.append({
             "id": f"{tag}_ep{ep.index:03d}_q{j:03d}",
@@ -114,8 +116,9 @@ def episode_samples(planner, settings, ep, fps, frames: list[int], dones: list[i
     return samples
 
 
-def frame_path(ep: int, f: int) -> str:
-    return f"frames/ep{ep:03d}/{f:05d}.png"
+def frame_path(ep: int, camera_key: str, f: int) -> str:
+    name = camera_key.rsplit(".", 1)[-1]
+    return f"frames/ep{ep:03d}/{name}/{f:05d}.png"
 
 
 def attach_images(messages: list[dict], paths: list[str]) -> list[dict]:
@@ -135,22 +138,23 @@ def attach_images(messages: list[dict], paths: list[str]) -> list[dict]:
 
 
 def _dump(args) -> tuple[int, int]:
-    ep, fps, frames, out = args
-    video = EpisodeVideo(ep, fps)
+    ep, fps, frames, out, camera_keys = args
+    videos = {key: EpisodeVideo(ep, fps, key) for key in camera_keys}
     written = 0
     try:
         for f in sorted(set(frames)):
-            p = out / frame_path(ep.index, f)
-            img = video.get(f)
-            if p.exists():
-                continue
-            p.parent.mkdir(parents=True, exist_ok=True)
-            tmp = p.with_suffix(".tmp.png")
-            Image.fromarray(img).save(tmp, compress_level=3)
-            tmp.replace(p)
-            written += 1
+            for key in camera_keys:
+                p = out / frame_path(ep.index, key, f)
+                if p.exists():
+                    continue
+                p.parent.mkdir(parents=True, exist_ok=True)
+                tmp = p.with_suffix(".tmp.png")
+                Image.fromarray(videos[key].get(f)).save(tmp, compress_level=3)
+                tmp.replace(p)
+                written += 1
     finally:
-        video.close()
+        for video in videos.values():
+            video.close()
     return ep.index, written
 
 
@@ -174,7 +178,7 @@ def main() -> None:
     args = ap.parse_args()
 
     settings = load_settings(args.prompt)
-    ds = load_dataset(args.root, settings.camera_key)
+    ds = load_dataset(args.root, settings.camera_keys)
     out = Path(args.out).expanduser()
     out.mkdir(parents=True, exist_ok=True)
 
@@ -239,7 +243,7 @@ def main() -> None:
     }
     (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    jobs = [(ds.episodes[e], ds.fps, sorted(fs), out) for e, fs in sorted(need.items())]
+    jobs = [(ds.episodes[e], ds.fps, sorted(fs), out, settings.camera_keys) for e, fs in sorted(need.items())]
     total = sum(len(j[2]) for j in jobs)
     print(f"decoding {total} frames from {len(jobs)} episodes with {args.workers} workers ...")
     done = 0

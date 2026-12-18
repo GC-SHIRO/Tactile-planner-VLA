@@ -194,8 +194,8 @@ python scripts/xtrainer/run_real.py --host 127.0.0.1 --port 8000 \
 
 ### 8.1 带 planner 的交互运行
 
-planner（vLLM，OpenAI 兼容接口）每 `interval_s`（1.5 s）看一次顶部相机，决定当前子任务；新的子任务文本会在 Pi05 下一次请求时替换 task。
-planner 看到的画面与 Pi05 相同（同样的裁剪和翻转）。所有 prompt 设置都在 [tools/planner/planner_prompt.yaml](tools/planner/planner_prompt.yaml) 中，修改后需要重新生成数据并重训。
+planner（vLLM，OpenAI 兼容接口）每 `interval_s`（1.5 s）看一次顶部相机和 GelSight，顺序固定为 top 然后 gelsight，决定当前子任务；新的子任务文本会在 Pi05 下一次请求时替换 task。左手腕部图像只给 Pi05。
+历史 3 步加上当前观测一共 8 张图，vLLM 要加 `--limit-mm-per-prompt '{"image": 8}'`。所有 prompt 设置都在 [tools/planner/planner_prompt.yaml](tools/planner/planner_prompt.yaml) 中，修改后需要重新生成数据并重训。旧的单相机 planner 检查点不能直接用。
 
 ```bash
 # 1) 只开相机和 planner，不连机械臂和 Pi05：人手或遥操作折盒，观察 planner 的判断

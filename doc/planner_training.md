@@ -121,7 +121,7 @@ ls ~/models/Qwen3.5-4B              # 应该有 2 个 safetensors、chat_templat
 ```bash
 conda activate qwen35-serve
 vllm serve ~/models/Qwen3.5-4B --served-model-name planner --port 8000 \
-    --max-model-len 8192 --limit-mm-per-prompt '{"image": 5}' --gpu-memory-utilization 0.6
+    --max-model-len 8192 --limit-mm-per-prompt '{"image": 8}' --gpu-memory-utilization 0.6
 ```
 
 另开一个终端：
@@ -265,7 +265,7 @@ python tools/planner/compare_samples.py --model ~/models/Qwen3.5-4B --data ~/pla
 # 终端 1：部署合并后的模型
 conda activate qwen35-serve
 vllm serve ~/planner/runs/v1/merged --served-model-name planner --port 8000 \
-    --max-model-len 8192 --limit-mm-per-prompt '{"image": 5}' --gpu-memory-utilization 0.6
+    --max-model-len 8192 --limit-mm-per-prompt '{"image": 8}' --gpu-memory-utilization 0.6
 
 # 终端 2：在 24 条验证 episode 上回放
 conda activate qwen35-train
@@ -304,8 +304,7 @@ python tools/planner/eval_planner.py parity --data ~/planner/sft_v1 --model ~/mo
 
 **注意：现在的 `scripts/xtrainer/run_real.py` 是 WebSocket 客户端，没有接 planner。**
 `--autosteer_interval_s`、`--planner.*` 是 lerobot rollout 的参数。真机接 planner 需要另外做一次集成（到时候再定方案），
-要求只有一条：prompt 里的 `Robot:` 是 `xtrainer`、相机键是 `observation.images.top`、图像是 640×480 HWC uint8，
-和 `planner_prompt.yaml` 一致。`python tools/planner/planner_common.py` 会打印出完整的部署参数。
+要求只有一条：prompt 里的 `Robot:` 是 `xtrainer`，每次观测按 `observation.images.top`、`observation.images.gelsight` 的顺序给图，和 `planner_prompt.yaml` 一致。`python tools/planner/planner_common.py` 会打印出完整的部署参数。
 
 
 - 20 上用 vLLM 部署 `~/planner/runs/v1/merged`，参数同第 8 步。
@@ -315,13 +314,13 @@ python tools/planner/eval_planner.py parity --data ~/planner/sft_v1 --model ~/mo
   - `--planner.model_id=planner`
   - `--planner.auto_serve=false`
   - `--planner.history=3`
-  - `--planner.camera_key=observation.images.top`
+  - `--planner.camera_keys=["observation.images.top", "observation.images.gelsight"]`
   - `--planner.temperature=0`
   - `--planner.chat_template_kwargs='{"enable_thinking": false}'`
   - `--planner.log_path=...`
 - 第一次联调必须核对两点：
-  - 运行时 `obs_processed` 里 top 图像的键名，必须是 `observation.images.top`。
-  - 图像是 HWC uint8 格式的 640×480。
+  - 运行时每次观测先放 `observation.images.top`，再放 `observation.images.gelsight`。左手腕部图像不发给 planner。
+  - 两张图都是 HWC uint8。顶视是 640×480，GelSight 是 320×240。
 
   这两点决定 prompt 里的 "Camera: …" 那一行，以及模型看到的图，和训练时是否一致。
 
