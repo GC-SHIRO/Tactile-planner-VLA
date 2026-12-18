@@ -23,8 +23,10 @@ STATE_KEY = "observation.state"
 TASK_KEY = "task"
 TOP_IMAGE_KEY = "observation.images.top"
 LEFT_WRIST_IMAGE_KEY = "observation.images.left_wrist"
+GELSIGHT_IMAGE_KEY = "observation.images.gelsight"
 RIGHT_WRIST_IMAGE_KEY = "observation.images.right_wrist"
-IMAGE_KEYS = (TOP_IMAGE_KEY, LEFT_WRIST_IMAGE_KEY, RIGHT_WRIST_IMAGE_KEY)
+IMAGE_KEYS = (TOP_IMAGE_KEY, LEFT_WRIST_IMAGE_KEY, GELSIGHT_IMAGE_KEY)
+STATE_DIM = 7
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -107,12 +109,10 @@ class XTrainerRealEnvironment:
         # Independent hardware connections run concurrently. Join the entire batch
         # before the next action so each connection has only one request in flight.
         if self._action_workers is None:
-            self._action_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="xtrainer-action")
+            self._action_workers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="xtrainer-action")
         operations = [
             ("left_arm", self.left_arm.move_joints, limited[:6]),
-            ("right_arm", self.right_arm.move_joints, limited[7:13]),
             ("left_gripper", self._write_gripper_if_needed, self.left_gripper, limited[6], self._last_state[6]),
-            ("right_gripper", self._write_gripper_if_needed, self.right_gripper, limited[13], self._last_state[13]),
         ]
         futures = []
         try:
@@ -146,6 +146,8 @@ class XTrainerRealEnvironment:
         enabled: list[Any] = []
         try:
             for arm in (self.left_arm, self.right_arm):
+                if arm is None:
+                    continue
                 enable = getattr(arm, "enable", None)
                 if not callable(enable):
                     raise TypeError("X-trainer arm does not provide enable()")
@@ -179,16 +181,22 @@ class XTrainerRealEnvironment:
             self.left_arm,
             self.right_arm,
         ]:
+            if resource is None:
+                continue
             self._close_resource(resource)
 
     def _connect_all(self) -> None:
         opened: list[Any] = []
         resources = [
-            self.left_arm,
-            self.right_arm,
-            self.left_gripper,
-            self.right_gripper,
-            *self.cameras.values(),
+            resource
+            for resource in (
+                self.left_arm,
+                self.right_arm,
+                self.left_gripper,
+                self.right_gripper,
+                *self.cameras.values(),
+            )
+            if resource is not None
         ]
         try:
             for resource in resources:
@@ -223,30 +231,28 @@ class XTrainerRealEnvironment:
 
     def _read_state(self) -> np.ndarray:
         left = np.asarray(self._timed(self.last_observation_timing_ms, "left_GetAngle", self.left_arm.read_joints), dtype=np.float64)
-        right = np.asarray(self._timed(self.last_observation_timing_ms, "right_GetAngle", self.right_arm.read_joints), dtype=np.float64)
         if left.shape != (6,):
             raise ValueError(f"left arm state must have shape (6,), got {left.shape}")
-        if right.shape != (6,):
-            raise ValueError(f"right arm state must have shape (6,), got {right.shape}")
         left_gripper = float(self._timed(self.last_observation_timing_ms, "left_gripper_read", self.left_gripper.read))
-        right_gripper = float(self._timed(self.last_observation_timing_ms, "right_gripper_read", self.right_gripper.read))
-        state = np.concatenate([left, [left_gripper], right, [right_gripper]]).astype(np.float32)
-        if not np.all(np.isfinite(state)):
-            raise ValueError("X-trainer state contains NaN or Inf")
+        state = np.concatenate([left, [left_gripper]]).astype(np.float32)
+        if state.shape != (STATE_DIM,) or not np.all(np.isfinite(state)):
+            raise ValueError("X-trainer state must be 7 finite values")
         return state
 
     def _read_images(self) -> dict[str, np.ndarray]:
         observations = {}
         for name, camera in self.cameras.items():
             config = getattr(camera, "config", None)
-            observation_key = getattr(config, "observation_key", DEFAULT_XTRAINER_CAMERA_CONFIGS[name].observation_key)
+            observation_key = getattr(config, "observation_key", None)
+            if observation_key is None:
+                observation_key = DEFAULT_XTRAINER_CAMERA_CONFIGS[name].observation_key
             observations[observation_key] = self._timed(self.last_observation_timing_ms, f"camera_{name}", camera.read_rgb)
         return validate_camera_observations(observations, IMAGE_KEYS)
 
     def _validate_action(self, action: Any) -> np.ndarray:
         array = np.asarray(action, dtype=np.float64)
-        if array.shape != (14,):
-            raise ValueError(f"X-trainer action must have shape (14,), got {array.shape}")
+        if array.shape != (STATE_DIM,):
+            raise ValueError(f"X-trainer action must have shape ({STATE_DIM},), got {array.shape}")
         if self.safety.require_finite_actions and not np.all(np.isfinite(array)):
             raise ValueError("X-trainer action contains NaN or Inf")
         return array
@@ -256,13 +262,13 @@ class XTrainerRealEnvironment:
         joint_min, joint_max = self.safety.joint_position_limit_rad
         gripper_min, gripper_max = self.safety.gripper_limit
 
-        joint_indices = np.r_[0:6, 7:13]
+        joint_indices = np.arange(6)
         deltas = limited[joint_indices] - current_state[joint_indices]
         deltas = np.clip(deltas, -self.safety.max_joint_delta_rad, self.safety.max_joint_delta_rad)
         limited[joint_indices] = current_state[joint_indices] + deltas
         limited[joint_indices] = np.clip(limited[joint_indices], joint_min, joint_max)
 
-        for idx in (6, 13):
+        for idx in (6,):
             delta = float(np.clip(limited[idx] - current_state[idx], -self.safety.max_gripper_delta, self.safety.max_gripper_delta))
             limited[idx] = np.clip(current_state[idx] + delta, gripper_min, gripper_max)
         return limited.astype(np.float32)

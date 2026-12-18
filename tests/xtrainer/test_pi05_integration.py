@@ -25,13 +25,6 @@ def payload():
             "images": {name: np.zeros((8, 10, 3), dtype=np.uint8) for name in CAMERAS}}
 
 
-def client_payload():
-    """The real client still speaks the 14-dim, three-wrist contract until that step."""
-    names = ("top", "left_wrist", "right_wrist")
-    return {"state": np.zeros(14, dtype=np.float32), "task": "pick up the object",
-            "images": {name: np.zeros((8, 10, 3), dtype=np.uint8) for name in names}}
-
-
 def config():
     return SimpleNamespace(chunk_size=50, max_state_dim=32,
         input_features={"observation.state": SimpleNamespace(shape=(7,))},
@@ -74,7 +67,7 @@ def test_pi05_startup_resets_before_inference(monkeypatch, ema_args, expected_em
     policy_metadata = adapter.metadata()
     assert policy_metadata["action_dim"] == 7 and policy_metadata["state_dim"] == 7
     assert policy_metadata["reset_pose"] == list(LEFT_RESET_POSE)
-    metadata = dict(policy_metadata, action_dim=14, state_dim=14, reset_pose=list(XTRAINER_RESET_POSE))
+    metadata = policy_metadata
     events = []
 
     async def connect():
@@ -94,7 +87,7 @@ def test_pi05_startup_resets_before_inference(monkeypatch, ema_args, expected_em
         events.append("inference")
 
     def smooth_reset(pose):
-        np.testing.assert_array_equal(pose, XTRAINER_RESET_POSE)
+        np.testing.assert_array_equal(pose, LEFT_RESET_POSE)
         events.append("pose_reset")
 
     environment = SimpleNamespace(
@@ -166,8 +159,8 @@ def test_mock_server_roundtrip():
             metadata = await client.connect()
             assert _validate_server_metadata(metadata)["model_type"] == "pi05"
             await client.reset()
-            result = await client.infer(client_payload())
-            np.testing.assert_array_equal(result["action"], np.zeros((5, 14)))
+            result = await client.infer(payload())
+            np.testing.assert_array_equal(result["action"], np.zeros((5, 7)))
             metadata["policy"]["model_type"] = "xvla"
             with pytest.raises(RuntimeError):
                 _validate_server_metadata(metadata)
@@ -236,7 +229,7 @@ def test_server_warmup_precedes_readiness_on_inference_thread():
         client = XTrainerWebSocketPolicyClient(f"http://127.0.0.1:{server.port}")
         try:
             await client.connect()
-            await client.infer(client_payload())
+            await client.infer(payload())
             assert events == [("warmup", threading.get_ident()), ("infer", threading.get_ident())]
         finally:
             await client.close()

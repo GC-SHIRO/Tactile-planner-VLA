@@ -26,13 +26,14 @@ if str(REPO_ROOT) not in sys.path:
 from deploy.xtrainer.msgpack_numpy import PROTOCOL_VERSION, SCHEMA_VERSION
 from deploy.xtrainer.real import XTrainerRealEnvironment, XTrainerSafetyConfig
 from deploy.xtrainer.real.environment import (
+    GELSIGHT_IMAGE_KEY,
     LEFT_WRIST_IMAGE_KEY,
-    RIGHT_WRIST_IMAGE_KEY,
     STATE_KEY,
     TASK_KEY,
     TOP_IMAGE_KEY,
 )
-from deploy.xtrainer.real.hardware.dobot_xtrainer import DEFAULT_CONTROL_HZ, XTrainerDobotArm
+from deploy.xtrainer.real.hardware.gelsight_camera import GelSightCamera
+from deploy.xtrainer.real.hardware.dobot_xtrainer import XTrainerDobotArm
 from deploy.xtrainer.real.hardware.feetech import (
     XTrainerFeetechGripper,
     XTrainerFeetechGripperConfig,
@@ -45,8 +46,8 @@ from deploy.xtrainer.real.hardware.realsense_camera import (
 )
 from deploy.xtrainer.websocket_client_policy import XTrainerWebSocketPolicyClient
 
-ACTION_DIM = 14
-GRIPPER_ACTION_INDICES = (6, 13)
+ACTION_DIM = 7
+GRIPPER_ACTION_INDICES = (6,)
 BIN_GRIPPER_THRESHOLD = 0.5
 # Normalized gripper movement per control step while --bin-gripper is active.
 # At the default 30 Hz this takes about two thirds of a second to travel the full [1, 0] range.
@@ -189,11 +190,10 @@ def _rotate_180(image: np.ndarray) -> np.ndarray:
 
 def policy_images(observation: dict[str, Any]) -> dict[str, np.ndarray]:
     """Camera images as the policy (and the training dataset) sees them."""
-    right = observation[RIGHT_WRIST_IMAGE_KEY]
     return {
         "top": _rotate_180(_crop_top_image(observation[TOP_IMAGE_KEY])),
         "left_wrist": observation[LEFT_WRIST_IMAGE_KEY],
-        "right_wrist": _rotate_180(right) if _ROTATE_RIGHT_WRIST else right,
+        "gelsight": observation[GELSIGHT_IMAGE_KEY],
     }
 
 
@@ -306,8 +306,8 @@ def _validate_server_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     expected = {
         "model_type": "pi05",
         "schema_version": 1,
-        "action_dim": 14,
-        "state_dim": 14,
+        "action_dim": ACTION_DIM,
+        "state_dim": ACTION_DIM,
     }
     for key, value in expected.items():
         if policy_metadata.get(key) != value:
@@ -338,15 +338,18 @@ def build_environment(args: argparse.Namespace) -> XTrainerRealEnvironment:
         fps=args.camera_fps,
         warmup_frames=args.camera_warmup_frames,
     )
+    cameras.pop("right_wrist")
+    cameras["gelsight"] = GelSightCamera(
+        source=args.gel_camera,
+        warmup_frames=args.camera_warmup_frames,
+    )
     return XTrainerRealEnvironment(
         left_arm=XTrainerDobotArm.from_parts(ip=args.left_robot_ip, control_hz=args.control_hz),
-        right_arm=XTrainerDobotArm.from_parts(ip=args.right_robot_ip, control_hz=args.control_hz),
+        right_arm=None,
         left_gripper=XTrainerFeetechGripper(
             XTrainerFeetechGripperConfig(port=args.left_gripper_port, motor_id=args.left_gripper_id)
         ),
-        right_gripper=XTrainerFeetechGripper(
-            XTrainerFeetechGripperConfig(port=args.right_gripper_port, motor_id=args.right_gripper_id)
-        ),
+        right_gripper=None,
         cameras=cameras,
         task=args.task,
         safety=XTrainerSafetyConfig(
@@ -360,6 +363,10 @@ def build_environment(args: argparse.Namespace) -> XTrainerRealEnvironment:
     )
 
 
+def _gel_camera_source(value: str) -> int | str:
+    return int(value) if value.isdigit() else value
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return build_parser().parse_args(argv)
 
@@ -370,7 +377,8 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--task", default="pick up the object")
     parser.add_argument("--action-horizon", type=int, default=32)
-    parser.add_argument("--control-hz", type=float, default=DEFAULT_CONTROL_HZ)
+    parser.add_argument("--control-hz", type=float, default=30.0,
+                        help="Control rate. Use 30 to match a dataset resampled to 30 Hz")
     parser.add_argument("--max-steps", type=int, default=1000)
     parser.add_argument(
         "--left-robot-ip", "--left-arm-ip", dest="left_robot_ip", default="192.168.5.1"
@@ -401,6 +409,8 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     parser.add_argument("--camera-width", type=int, default=640)
     parser.add_argument("--camera-height", type=int, default=480)
     parser.add_argument("--camera-warmup-frames", type=int, default=10)
+    parser.add_argument("--gel-camera", default=0, type=_gel_camera_source,
+                        help="GelSight OpenCV source: a camera index or a device path. Frames are 320x240 RGB")
     parser.add_argument(
         "--image-jpeg-quality",
         type=int,

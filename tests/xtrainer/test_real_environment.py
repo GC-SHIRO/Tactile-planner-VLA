@@ -124,6 +124,7 @@ def make_env(**kwargs):
         "top": MockCamera("top", "observation.images.top"),
         "left_wrist": MockCamera("left_wrist", "observation.images.left_wrist"),
         "right_wrist": MockCamera("right_wrist", "observation.images.right_wrist"),
+        "gelsight": MockCamera("gelsight", "observation.images.gelsight"),
     }
     sleep_fn = kwargs.pop("sleep_fn", lambda _seconds: None)
     return XTrainerRealEnvironment(
@@ -143,7 +144,7 @@ def test_observation_fields_dimensions_and_camera_mapping():
 
     obs = env.reset()
 
-    assert obs[STATE_KEY].shape == (14,)
+    assert obs[STATE_KEY].shape == (7,)
     assert obs[STATE_KEY].dtype == np.float32
     assert obs[TASK_KEY] == "pick"
     for key in IMAGE_KEYS:
@@ -153,7 +154,7 @@ def test_observation_fields_dimensions_and_camera_mapping():
 
 def test_observation_rejects_missing_or_bad_camera_mapping():
     env = make_env()
-    env.cameras.pop("right_wrist")
+    env.cameras.pop("gelsight")
 
     with pytest.raises(KeyError):
         env.reset()
@@ -179,15 +180,14 @@ def test_apply_action_splits_left_right_arms_and_grippers_by_fixed_indices():
         )
     )
     env.reset()
-    action = np.arange(14, dtype=np.float32) / 10.0
-    action[13] = 0.8
+    action = np.arange(7, dtype=np.float32) / 10.0
 
     applied = env.apply_action(action)
 
     np.testing.assert_allclose(env.left_arm.commands[-1], action[:6])
-    np.testing.assert_allclose(env.right_arm.commands[-1], action[7:13])
+    assert env.right_arm.commands == []
     assert env.left_gripper.commands[-1] == pytest.approx(float(action[6]))
-    assert env.right_gripper.commands[-1] == pytest.approx(float(action[13]))
+    assert env.right_gripper.commands == []
     np.testing.assert_allclose(applied, action)
 
 
@@ -196,8 +196,8 @@ def test_apply_action_rejects_bad_shape_and_non_finite():
     env.reset()
 
     with pytest.raises(ValueError, match="shape"):
-        env.apply_action(np.zeros(13))
-    bad = np.zeros(14)
+        env.apply_action(np.zeros(6))
+    bad = np.zeros(7)
     bad[2] = np.nan
     with pytest.raises(ValueError, match="NaN or Inf"):
         env.apply_action(bad)
@@ -212,14 +212,13 @@ def test_apply_action_enforces_final_safety_limits():
         )
     )
     env.reset()
-    action = np.full(14, 100.0, dtype=np.float32)
+    action = np.full(7, 100.0, dtype=np.float32)
 
     applied = env.apply_action(action)
 
-    current = np.concatenate([np.arange(6), [0.25], np.arange(7, 13), [0.75]]).astype(np.float32)
-    np.testing.assert_allclose(applied[np.r_[0:6, 7:13]], current[np.r_[0:6, 7:13]] + 0.1)
+    current = np.concatenate([np.arange(6), [0.25]]).astype(np.float32)
+    np.testing.assert_allclose(applied[:6], current[:6] + 0.1)
     assert applied[6] == pytest.approx(0.30)
-    assert applied[13] == pytest.approx(0.80)
 
 
 def test_gripper_update_threshold_skips_small_changes():
@@ -227,7 +226,6 @@ def test_gripper_update_threshold_skips_small_changes():
     env.reset()
     action = env._last_state.copy()
     action[6] += 0.05
-    action[13] -= 0.05
 
     env.apply_action(action)
 
@@ -322,8 +320,8 @@ def test_smooth_reset_matches_lingbot_interpolation_without_control_period():
     sleeps = []
     env = make_env(sleep_fn=sleeps.append, safety=XTrainerSafetyConfig(ramp_step_rad=0.5, ramp_max_steps=20))
     env.reset()
-    target = np.zeros(14, dtype=np.float32)
-    target[0] = 2.0
+    target = np.zeros(7, dtype=np.float32)
+    target[5] = 20.0
 
     applied = env.smooth_reset(target)
 
@@ -347,8 +345,8 @@ def test_action_connections_overlap_and_drain_before_return(fail_left):
     from threading import Barrier, Event
     from types import SimpleNamespace
 
-    barrier = Barrier(4, timeout=2)
-    completed = [Event() for _ in range(4)]
+    barrier = Barrier(2, timeout=2)
+    completed = [Event() for _ in range(2)]
     def operation(index):
         def send(*args):
             barrier.wait()
@@ -358,14 +356,14 @@ def test_action_connections_overlap_and_drain_before_return(fail_left):
         return send
     arm = lambda i: SimpleNamespace(move_joints=operation(i))
     gripper = lambda i: SimpleNamespace(write=operation(i))
-    env = XTrainerRealEnvironment(arm(0), arm(1), gripper(2), gripper(3), {}, "test")
-    env._last_state = np.zeros(14)
+    env = XTrainerRealEnvironment(arm(0), None, gripper(1), None, {}, "test")
+    env._last_state = np.zeros(7)
     try:
         if fail_left:
             with pytest.raises(OSError, match="left arm failure"):
-                env.apply_action(np.zeros(14), pace=False)
+                env.apply_action(np.zeros(7), pace=False)
         else:
-            env.apply_action(np.zeros(14), pace=False)
+            env.apply_action(np.zeros(7), pace=False)
         assert all(event.is_set() for event in completed)
     finally:
         env.close()

@@ -20,8 +20,8 @@ if str(REPO_ROOT) not in sys.path:
 
 from deploy.xtrainer.websocket_policy_server import XTrainerWebSocketPolicyServer
 
-ACTION_DIM = 14
-CAMERA_NAMES = ("top", "left_wrist", "right_wrist")
+ACTION_DIM = 7
+CAMERA_NAMES = ("top", "left_wrist", "gelsight")
 
 
 class HoldCurrentMockPolicy:
