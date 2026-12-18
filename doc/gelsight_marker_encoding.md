@@ -1,0 +1,159 @@
+# GelSight 标记点编码：RGB → 每点 (dx, dy, Z)
+
+本文记录把 GelSight Mini 的 RGB 画面编码成"每个标记点三个数"的做法。它是 [触觉接入计划](tactile_integration.md) 里"触觉量"的候选来源，目前只用于可视化和检查数据，还没有接进转换脚本和策略。
+
+代码在 `tools/gelsight_visualize/`：
+
+| 文件 | 作用 | 依赖 |
+| --- | --- | --- |
+| `markers.py` | 解码、标记点检测、点阵拟合、跟踪、Z | numpy、opencv、av、pandas |
+| `extract.py` | 命令行：随机抽样或整条 episode，输出 `.npz` | 同上（`xtrainer-pi05` 环境） |
+| `plot_samples.py` | 抽样结果画成网格图 | numpy、matplotlib |
+| `render_video.py` | 整条 episode 渲染成视频 | numpy、matplotlib、ffmpeg（libx264） |
+
+解码和画图分成两步，是因为 `xtrainer-pi05` 环境里没有 matplotlib。中间文件是 `.npz`，与 numpy 版本无关。
+
+## 1. 数据来源
+
+数据集是 `dobot@192.168.20.118:~/Gelsight/dataset_lerobot/Cup_top_1216`（LeRobot v3.0，95 条 episode，7 维左臂，`fps=42`）。GelSight 画面在 `observation.images.gelsight` 视频里。
+
+这一路画面经过了三步处理：
+
+1. **采集**（`X-Trainer-Data-tui/dobot_control/cameras/gelsight_camera.py`）：GelSight Mini 是免驱 USB 摄像头，输出 MJPG 3280×2464，约 25 fps。四边各裁 1/7（同 gsrobotics 的 `resize_crop_mini`），缩放到 320×240，存成质量 95 的 JPEG。控制循环不限速（约 42 Hz），每次录制取最新一帧。
+2. **转换**（`~/Gelsight/convert/convert_screw_to_lerobot.py`）：JPEG 重新编码成 h264 视频（yuv420p，crf 18）。
+3. **抽帧**：按计划用 21 Hz，也就是只取 episode 内的偶数帧号（`STEP = 2`）。
+
+这三步带来两个已知问题：
+
+- **42 Hz 里有重复帧**：传感器只有约 25 fps，所以 42 Hz 的数据里大约四成是重复帧，降到 21 Hz 后仍会有少量重复。这一点由采集方式推断，还没有逐帧统计。
+- **两次有损压缩**：JPEG 之后又转 h264，这抬高了 Z 的噪声底线。
+
+## 2. 编码流程
+
+### 2.1 参考帧和点位（每条 episode 一次）
+
+每条 episode 的第 0 帧当作无接触参考帧 `I0`。
+
+标记点是暗斑。灰度图减去大尺度高斯背景，比背景暗 18 以上的像素判为标记点，开运算后取连通域：
+
+```python
+grey = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY).astype(np.float32)
+background = cv2.GaussianBlur(grey, (0, 0), BG_SIGMA)          # BG_SIGMA = 12
+mask = ((background - grey) > DARK_DELTA).astype(np.uint8)       # DARK_DELTA = 18
+mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+n, labels, stats, centroids = cv2.connectedComponentsWithStats(mask)
+keep = [i for i in range(1, n) if 25 <= stats[i, cv2.CC_STAT_AREA] <= 500]
+```
+
+坏角里的反光会被误检成一个额外的斑点。所以接着拟合点阵：
+
+1. 把斑点的 x、y 坐标各自聚类成列和行，间隔大于 12 px 就分成新的一组，少于 3 个斑点的组丢掉。
+2. 每个"行×列"格点只保留离它最近、且距离小于 10 px 的那个斑点。
+
+结果是 9 列 × 7 行 = 63 个点，点序先行后列，从左上角开始。坏角里那个真实的左上角标记点 (row 0, col 0) 保留，反光斑点被去掉。
+
+```python
+xs, ys = _cluster(blobs[:, 0]), _cluster(blobs[:, 1])
+for p in blobs:
+    col, row = int(np.abs(xs - p[0]).argmin()), int(np.abs(ys - p[1]).argmin())
+    err = float(np.hypot(xs[col] - p[0], ys[row] - p[1]))
+    if err < LATTICE_TOL and ((row, col) not in best or err < best[(row, col)][0]):
+        best[(row, col)] = (err, p)
+```
+
+点阵间距 `pitch_px` 取相邻行、列间距的中位数。这批数据里是 **32.1 px**，标记点的实际间距是 **1.8 mm**，所以：
+
+```
+mm_per_px = 1.8 / 32.1 ≈ 0.056 mm/px
+```
+
+这个换算只对胶面平面方向（dx、dy）有效。
+
+### 2.2 每一帧：(dx, dy)
+
+用金字塔 LK 光流（窗口 31，3 层）把 63 个参考中心从 `I0` 跟踪到当前帧。跟踪结果在 6 px 内有检测到的斑点时，吸附到斑点质心上：
+
+```python
+tracked, status, _ = cv2.calcOpticalFlowPyrLK(g0, g1, ref.centers.astype(np.float32).reshape(-1, 1, 2), None,
+                                              winSize=(31, 31), maxLevel=3, ...)
+if d[j] < SNAP_RADIUS:            # SNAP_RADIUS = 6
+    p = cur_blobs[j]
+values[i, :2] = p - ref.centers[i]
+```
+
+`dx, dy` 的单位是像素，x 向右、y 向下，乘以 `mm_per_px` 就是毫米。它反映胶面的切向位移，也就是剪切、滑移和扭转。跟踪失败时值为 NaN。
+
+### 2.3 每一帧：Z
+
+逐像素计算 RGB 差的模长 `‖I − I0‖`。参考帧和当前帧的标记点像素都要排除（膨胀 3 px），否则标记点一移动就会产生假的亮度差。然后以参考中心为中心取 33×33 的格子，剩下像素的平均值就是 Z：
+
+```python
+diff = np.linalg.norm(rgb.astype(np.float32) - ref.frame.astype(np.float32), axis=2)
+excluded = cv2.dilate(np.maximum(ref_mask, cur_mask), np.ones((7, 7), np.uint8)) > 0
+cell = diff[y0:y1, x0:x1][~excluded[y0:y1, x0:x1]]
+values[i, 2] = cell.mean()
+```
+
+Z 的单位是灰度级，理论范围 0 到约 441，没有物理单位。GelSight 靠侧向彩色照明成像，颜色变化编码的主要是**表面坡度**，不是压入深度。
+
+### 2.4 输出
+
+每帧得到 `values`，形状 `(63, 3)`，含义是 `[dx_px, dy_px, Z]`，点序同 2.1。
+
+`.npz` 里的字段：
+
+- 逐帧：`episode`、`frame`、`rgb`、`values`、`diff`（float16，标记点像素为 NaN）、`centers`、`cells`、`pitch_px`
+- 常量：`src_fps`、`step`、`pitch_mm`
+
+## 3. 在 Cup_top_1216 上看到的结果
+
+抽样：随机种子 0，episode 5、33、49、53、65，每条在 21 Hz 网格上取 2 个时刻。另外渲染了 episode 53 的整条视频。
+
+| 状态 | 位移 | Z |
+| --- | --- | --- |
+| 无接触 | 0.2 到 0.4 px（约 0.01 到 0.02 mm） | 中位数约 2.7，是噪声底线 |
+| 接触 | 平均 3 到 10 px（约 0.2 到 0.6 mm），方向整齐 | 中位数约 14，接触带 25 到 30 |
+
+episode 53 全程是 9 个"抓—拧—松"循环，每个约 4 s：
+
+- **Z 基本就是接触开关**：一接触就从约 2.7 跳到约 14，接触期间几乎是平的，松开立刻回落。
+- **位移随拧的过程逐渐累积**：峰值从约 0.2 mm 涨到约 0.6 mm，松开时归零。
+
+所以在这个任务里，(dx, dy) 带的是拧的过程信息，Z 主要只区分接不接触。
+
+## 4. 已知限制
+
+1. **深压时跟踪错配**：跟踪是从 `I0` 一步到位。episode 33 第 1606 帧胶面被压得很深，有几个点被错配到相邻标记点，最大位移读成 47 px。正式转换应改为在 42 Hz 下逐帧累积跟踪，并在无接触时回零，避免累积漂移。
+2. **坏角**：只影响左上角那个点的 Z，它比噪声底线高 2 到 3 倍（约 5 到 10），对位移几乎没有影响。整个数据集里这个角的状态一致，可以给这个点单独减一个固定的 Z 偏置，训练和真机用同一个值。
+3. **Z 混入剪切**：纯剪切时胶面整体平移也会改变明暗，例如 episode 33 第 622 帧，整片 Z 都升到约 14。所以 Z 不能单独当作法向量使用。
+4. **参考帧依赖第 0 帧**：如果某条 episode 开头已经接触，或者光照有漂移，整条的零点都会偏。目前 95 条的首帧和中位图偏差都很小（平均约 1 个灰度级）。
+5. **压缩噪声**：从 `collect_data` 的原始 JPEG 直接提取可以少一次压缩，但那里的帧率是 42 Hz，同样要隔帧取。
+
+## 5. 与 LingBot-Touch 的关系（待定）
+
+LingBot-Touch 的视觉触觉分支预训练时只见过标量 Z（XY 为 0），而这个任务的主要信息在 (dx, dy)。建议的做法：
+
+- 数据集按 `(63, 3)` 存 `[dx_mm, dy_mm, Z]`。
+- 先对比两种接法：只送 Z 走 `visuotactile`，以及送三轴走 `magnetic`。
+- 量程：dx、dy 可以按毫米定一个固定值（例如 ±1 mm 对应 ±1）；Z 只能按数据定（例如取接触帧的 p99）。
+
+点位的 `pos_xyz` 用 `centers × mm_per_px` 加四键标定得到，见计划第 4 节。
+
+## 6. 复现
+
+在远端机器上，从本仓库根目录运行：
+
+```bash
+R=~/Gelsight/dataset_lerobot/Cup_top_1216
+conda activate xtrainer-pi05
+python tools/gelsight_visualize/extract.py samples --root $R --out /tmp/gel/samples.npz --seed 0
+python tools/gelsight_visualize/extract.py episode --root $R --out /tmp/gel/ep53.npz --episode 53
+conda deactivate
+python3 tools/gelsight_visualize/plot_samples.py /tmp/gel/samples.npz /tmp/gel/samples.png
+python3 tools/gelsight_visualize/render_video.py /tmp/gel/ep53.npz /tmp/gel/ep53_gelsight_21hz.mp4
+```
+
+- `samples` 可以用 `--episodes 5 33` 固定 episode，用 `--n-episodes`、`--n-times` 改数量。
+- `render_video.py` 的颜色和灰度上限默认是 `--zmax 35`、`--diff-max 60`，全程固定，帧与帧之间可以直接比较。
+- 整条 episode 的 `.npz` 约 300 MB（826 帧）。
+- 点阵和坏角的参数是针对这块胶写死的（`markers.py` 顶部的常量）。换胶后要重新确认间距 1.8 mm 和坏角位置。
