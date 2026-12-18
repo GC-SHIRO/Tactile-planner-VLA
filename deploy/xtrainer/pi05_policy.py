@@ -6,11 +6,13 @@ import numpy as np
 
 from deploy.xtrainer.real.constants import XTRAINER_RESET_POSE
 
-CAMERAS = ("top", "left_wrist", "right_wrist")
+CAMERAS = ("top", "left_wrist", "gelsight")
+STATE_DIM = 7
+LEFT_RESET_POSE = XTRAINER_RESET_POSE[:STATE_DIM]
 
 
 class PI05XTrainerPolicy:
-    """Load a fine-tuned 14-joint checkpoint and its saved normalization pipeline."""
+    """Load a fine-tuned left-arm checkpoint and its saved normalization pipeline."""
 
     def __init__(self, checkpoint, device="cuda", actions_per_chunk=50, rtc=None, base_model=None):
         import torch
@@ -78,23 +80,23 @@ class PI05XTrainerPolicy:
     def validate_config(config, count):
         if not 0 < count <= config.chunk_size:
             raise ValueError("actions_per_chunk must be between 1 and checkpoint chunk_size")
-        # Pi05 pads state to max_state_dim internally, so the saved config may report 32 instead of 14.
-        if tuple(config.input_features["observation.state"].shape) not in {(14,), (config.max_state_dim,)}:
-            raise ValueError("Checkpoint state must have 14 dimensions (or max_state_dim when padded)")
-        if tuple(config.output_features["action"].shape) != (14,):
-            raise ValueError("Checkpoint action must have 14 dimensions")
-        expected = {f"observation.images.{name}" for name in CAMERAS}
-        if set(config.image_features) != expected:
-            raise ValueError(f"Checkpoint must use camera keys {sorted(expected)}")
+        # Pi05 pads state to max_state_dim internally, so the saved config may report 32 instead of 7.
+        if tuple(config.input_features["observation.state"].shape) not in {(STATE_DIM,), (config.max_state_dim,)}:
+            raise ValueError("Checkpoint state must have 7 dimensions (or max_state_dim when padded)")
+        if tuple(config.output_features["action"].shape) != (STATE_DIM,):
+            raise ValueError("Checkpoint action must have 7 dimensions")
+        expected = [f"observation.images.{name}" for name in CAMERAS]
+        if list(config.image_features) != expected:
+            raise ValueError(f"Checkpoint cameras must be {expected} in that order")
         if config.use_visual_memory or config.use_proprioceptive_memory:
             raise ValueError("This deployment adapter accepts single-frame Pi05 checkpoints only")
         if config.rtc_config is not None and config.rtc_config.enabled:
             raise ValueError("This synchronous adapter requires RTC to be disabled")
 
     def metadata(self):
-        return {"model_type": "pi05", "schema_version": 1, "action_dim": 14,
-                "rtc_enabled": getattr(self, "rtc_enabled", False), "state_dim": 14, "chunk_size": self.actions_per_chunk,
-                "reset_pose": list(XTRAINER_RESET_POSE)}
+        return {"model_type": "pi05", "schema_version": 1, "action_dim": STATE_DIM,
+                "rtc_enabled": getattr(self, "rtc_enabled", False), "state_dim": STATE_DIM,
+                "chunk_size": self.actions_per_chunk, "reset_pose": list(LEFT_RESET_POSE)}
 
     def reset(self):
         self.policy.reset()
@@ -111,7 +113,7 @@ class PI05XTrainerPolicy:
         cuda_devices = [device.index if device.index is not None else torch.cuda.current_device()] if device.type == "cuda" else []
         height, width = self.policy.config.image_resolution
         payload = {
-            "state": np.asarray(XTRAINER_RESET_POSE, dtype=np.float32),
+            "state": np.asarray(LEFT_RESET_POSE, dtype=np.float32),
             "task": "Warm up the policy.",
             "images": {name: np.zeros((height, width, 3), dtype=np.uint8) for name in CAMERAS},
         }
@@ -135,13 +137,13 @@ class PI05XTrainerPolicy:
     @staticmethod
     def validate_payload(payload):
         state = np.asarray(payload.get("state"), dtype=np.float32)
-        if state.shape != (14,) or not np.isfinite(state).all():
-            raise ValueError("state must contain 14 finite values")
+        if state.shape != (STATE_DIM,) or not np.isfinite(state).all():
+            raise ValueError("state must contain 7 finite values")
         if not isinstance(payload.get("task"), str) or not payload["task"].strip():
             raise ValueError("task must be a non-empty string")
         images = payload.get("images")
-        if not isinstance(images, dict):
-            raise ValueError("images must be a map")
+        if not isinstance(images, dict) or set(images) != set(CAMERAS):
+            raise ValueError(f"images must contain exactly {CAMERAS}")
         for name in CAMERAS:
             image = np.asarray(images.get(name))
             if image.dtype != np.uint8 or image.ndim != 3 or image.shape[-1] != 3 or min(image.shape) < 1:
@@ -163,7 +165,7 @@ class PI05XTrainerPolicy:
                 raise ValueError("inference_delay must be a nonnegative integer")
             if previous is not None:
                 previous = np.asarray(previous, dtype=np.float32)
-                if previous.ndim != 2 or previous.shape[1] != 14 or not 0 < len(previous) <= self.actions_per_chunk or not np.isfinite(previous).all() or delay >= len(previous):
+                if previous.ndim != 2 or previous.shape[1] != STATE_DIM or not 0 < len(previous) <= self.actions_per_chunk or not np.isfinite(previous).all() or delay >= len(previous):
                     raise ValueError("Invalid RTC prefix or insufficient delay coverage")
                 previous = torch.from_numpy(previous).to(self.policy.config.device).unsqueeze(0)
             kwargs = dict(prev_chunk_left_over=previous, inference_delay=delay)
@@ -171,10 +173,10 @@ class PI05XTrainerPolicy:
             actions = self.policy.predict_action_chunk(self.preprocessor(batch), **kwargs)
             model_actions = actions.detach().float().cpu().numpy().copy()
             actions = self.postprocessor(actions).detach().float().cpu().numpy()
-        if actions.ndim != 3 or actions.shape[0] != 1 or actions.shape[2] != 14:
+        if actions.ndim != 3 or actions.shape[0] != 1 or actions.shape[2] != STATE_DIM:
             raise ValueError(f"Unexpected model action shape: {actions.shape}")
         actions = actions[0, :self.actions_per_chunk]
-        if actions.shape != (self.actions_per_chunk, 14) or not np.isfinite(actions).all():
+        if actions.shape != (self.actions_per_chunk, STATE_DIM) or not np.isfinite(actions).all():
             raise ValueError("Model returned an incomplete or non-finite action chunk")
         result = {"action": actions}
         if getattr(self, "rtc_enabled", False):

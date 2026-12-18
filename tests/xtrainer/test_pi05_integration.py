@@ -21,14 +21,21 @@ from scripts.xtrainer.train_pi05 import JOINT_NAMES, build_command
 
 
 def payload():
-    return {"state": np.zeros(14, dtype=np.float32), "task": "pick up the object",
+    return {"state": np.zeros(7, dtype=np.float32), "task": "pick up the object",
             "images": {name: np.zeros((8, 10, 3), dtype=np.uint8) for name in CAMERAS}}
+
+
+def client_payload():
+    """The real client still speaks the 14-dim, three-wrist contract until that step."""
+    names = ("top", "left_wrist", "right_wrist")
+    return {"state": np.zeros(14, dtype=np.float32), "task": "pick up the object",
+            "images": {name: np.zeros((8, 10, 3), dtype=np.uint8) for name in names}}
 
 
 def config():
     return SimpleNamespace(chunk_size=50, max_state_dim=32,
-        input_features={"observation.state": SimpleNamespace(shape=(14,))},
-        output_features={"action": SimpleNamespace(shape=(14,))},
+        input_features={"observation.state": SimpleNamespace(shape=(7,))},
+        output_features={"action": SimpleNamespace(shape=(7,))},
         image_features={f"observation.images.{name}": None for name in CAMERAS},
         use_visual_memory=False, use_proprioceptive_memory=False, rtc_config=None)
 
@@ -46,6 +53,10 @@ def test_checkpoint_contract():
     cfg.output_features["action"].shape = (32,)
     with pytest.raises(ValueError):
         PI05XTrainerPolicy.validate_config(cfg, 32)
+    cfg.output_features["action"].shape = (7,)
+    cfg.image_features = {f"observation.images.{name}": None for name in ("top", "left_wrist", "right_wrist")}
+    with pytest.raises(ValueError, match="gelsight"):
+        PI05XTrainerPolicy.validate_config(cfg, 32)
 
 
 @pytest.mark.parametrize("ema_args, expected_ema", [
@@ -54,13 +65,16 @@ def test_checkpoint_contract():
       "--gripper-ema-jump-threshold", "0.7"], (False, 0.3, 0.6, 0.7)),
 ])
 def test_pi05_startup_resets_before_inference(monkeypatch, ema_args, expected_ema):
+    from deploy.xtrainer.pi05_policy import LEFT_RESET_POSE
     from deploy.xtrainer.real.constants import XTRAINER_RESET_POSE
     from scripts.xtrainer import run_real
 
     adapter = PI05XTrainerPolicy.__new__(PI05XTrainerPolicy)
     adapter.actions_per_chunk = 50
-    metadata = adapter.metadata()
-    assert metadata["reset_pose"] == list(XTRAINER_RESET_POSE)
+    policy_metadata = adapter.metadata()
+    assert policy_metadata["action_dim"] == 7 and policy_metadata["state_dim"] == 7
+    assert policy_metadata["reset_pose"] == list(LEFT_RESET_POSE)
+    metadata = dict(policy_metadata, action_dim=14, state_dim=14, reset_pose=list(XTRAINER_RESET_POSE))
     events = []
 
     async def connect():
@@ -100,13 +114,24 @@ def test_pi05_startup_resets_before_inference(monkeypatch, ema_args, expected_em
     assert events == []
 
 
-@pytest.mark.parametrize("field,value", [("state", np.zeros(13)), ("state", np.full(14, np.nan)),
+@pytest.mark.parametrize("field,value", [("state", np.zeros(6)), ("state", np.full(7, np.nan)),
                                         ("task", ""), ("images", {})])
 def test_reject_bad_observations(field, value):
     observation = payload()
     observation[field] = value
     with pytest.raises(ValueError):
         PI05XTrainerPolicy.validate_payload(observation)
+
+
+def test_reject_missing_or_non_image_gelsight():
+    missing = payload()
+    del missing["images"]["gelsight"]
+    with pytest.raises(ValueError, match="gelsight"):
+        PI05XTrainerPolicy.validate_payload(missing)
+    vector = payload()
+    vector["images"]["gelsight"] = np.zeros(32, dtype=np.float32)
+    with pytest.raises(ValueError, match="gelsight"):
+        PI05XTrainerPolicy.validate_payload(vector)
 
 
 def test_adapter_preprocess_predict_postprocess():
@@ -116,17 +141,18 @@ def test_adapter_preprocess_predict_postprocess():
     def preprocess(batch):
         assert batch["observation.images.top"].shape == (3, 8, 10)
         assert batch["observation.images.top"].max() == 1
-        assert batch["observation.state"].shape == (14,)
+        assert batch["observation.state"].shape == (7,)
+        assert batch["observation.images.gelsight"].shape == (3, 8, 10)
         return batch
     adapter.preprocessor = preprocess
     adapter.postprocessor = lambda actions: actions * 2 + 1
-    adapter.policy = SimpleNamespace(predict_action_chunk=lambda _: torch.ones(1, 50, 14))
+    adapter.policy = SimpleNamespace(predict_action_chunk=lambda _: torch.ones(1, 50, 7))
     observation = payload()
     observation["images"]["top"].fill(255)
     result = adapter.infer(observation)["action"]
-    assert result.shape == (5, 14)
-    np.testing.assert_array_equal(result, np.full((5, 14), 3))
-    adapter.policy.predict_action_chunk = lambda _: torch.full((1, 50, 14), float("nan"))
+    assert result.shape == (5, 7)
+    np.testing.assert_array_equal(result, np.full((5, 7), 3))
+    adapter.policy.predict_action_chunk = lambda _: torch.full((1, 50, 7), float("nan"))
     with pytest.raises(ValueError):
         adapter.infer(observation)
 
@@ -140,7 +166,7 @@ def test_mock_server_roundtrip():
             metadata = await client.connect()
             assert _validate_server_metadata(metadata)["model_type"] == "pi05"
             await client.reset()
-            result = await client.infer(payload())
+            result = await client.infer(client_payload())
             np.testing.assert_array_equal(result["action"], np.zeros((5, 14)))
             metadata["policy"]["model_type"] = "xvla"
             with pytest.raises(RuntimeError):
@@ -167,7 +193,7 @@ def test_warmup_covers_rtc_and_restores_state(rtc_enabled, fail):
         assert batch["observation.images.top"].shape == (3, 8, 10)
         if fail:
             raise RuntimeError("warmup failed")
-        return torch.ones(1, 5, 14)
+        return torch.ones(1, 5, 7)
 
     adapter.policy = SimpleNamespace(
         config=SimpleNamespace(device="cpu", image_resolution=(8, 10)),
@@ -185,7 +211,7 @@ def test_warmup_covers_rtc_and_restores_state(rtc_enabled, fail):
             assert predictions[0]["prev_chunk_left_over"] is None
             assert predictions[1]["inference_delay"] == 1
             # Guidance must reuse normalized model output, before postprocessing.
-            torch.testing.assert_close(predictions[1]["prev_chunk_left_over"], torch.ones(1, 5, 14))
+            torch.testing.assert_close(predictions[1]["prev_chunk_left_over"], torch.ones(1, 5, 7))
     assert resets == ["policy", "policy"]
     assert torch.equal(before, torch.get_rng_state())
 
@@ -210,7 +236,7 @@ def test_server_warmup_precedes_readiness_on_inference_thread():
         client = XTrainerWebSocketPolicyClient(f"http://127.0.0.1:{server.port}")
         try:
             await client.connect()
-            await client.infer(payload())
+            await client.infer(client_payload())
             assert events == [("warmup", threading.get_ident()), ("infer", threading.get_ident())]
         finally:
             await client.close()
