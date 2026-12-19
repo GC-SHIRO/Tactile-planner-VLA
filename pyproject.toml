@@ -335,7 +335,7 @@ where = ["src"]
 [tool.ruff]
 target-version = "py312"
 line-length = 110
-exclude = ["tests/artifacts/**/*.safetensors", "*_pb2.py", "*_pb2_grpc.py"]
+exclude = ["tests/artifacts/**/*.safetensors", "*_pb2.py", "*_pb2_grpc.py", "third_party"]
 
 [tool.ruff.lint]
 # E, W: pycodestyle errors and warnings
@@ -428,6 +428,7 @@ exclude_dirs = [
     "tests",
     "benchmarks",
     "src/lerobot/datasets/push_dataset_to_hub",
+    "third_party",
 ]
 skips = ["B101", "B311", "B404", "B603", "B615"]
 
@@ -475,6 +476,7 @@ paths = ["src/lerobot"]
 exclude = ["src/lerobot/policies/molmoact2/molmoact2_hf_model"]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]  # third_party/lingbot-touch has its own tests
 markers = [
     "multigpu: distributed tests needing 2-4 GPUs (CI: docker_publish.yml lane)",
     "multigpu_heavy: 8-GPU sweeps and soak tests; never run in CI",

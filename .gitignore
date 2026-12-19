@@ -72,3 +72,6 @@ tmp/
 *.bak
 .DS_Store
 Thumbs.db
+
+# Vendored LingBot-Touch: keep every upstream file (sample .pt tensors and data/*.json included)
+!third_party/lingbot-touch/**

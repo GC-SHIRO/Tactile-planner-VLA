@@ -50,11 +50,13 @@ K 做成配置，默认 8。GelSight 的 RGB 帧留在传感器侧，按标记�
 
 ## 3. 依赖与模型包
 
-LingBot-Touch 锁定 `numpy==2.4.4`，本仓库要求 `numpy<2.3.0`，直接安装会冲突。做法固定为不带依赖的可编辑安装，沿用本仓库已有的 torch 和 numpy：
+LingBot-Touch 的源码原样复制在本仓库的 `third_party/lingbot-touch`（上游提交 `dec8025`，只去掉了论文 PDF，见该目录的 `UPSTREAM.md`），不要修改其中的文件。它锁定 `torch==2.11.0`、`numpy==2.4.4`，本仓库要求 `numpy<2.3.0`，直接安装会冲突。做法固定为不带依赖的可编辑安装，沿用本仓库已有的 torch 和 numpy，在仓库根目录运行：
 
-```powershell
-pip install --no-deps -e "E:\X-Trainer\VTLAs\Ref repo\lingbot-touch"
+```bash
+pip install --no-deps --no-build-isolation -e third_party/lingbot-touch
 ```
+
+`--no-build-isolation` 让构建直接用环境里的 setuptools（它要求 81.0.0），不再联网下载。只在训练和推理用的 118 环境里安装；没装时，依赖它的测试会自动跳过。
 
 它装进来的两个顶层包是 `tactile_jepa_inference` 和 `data_interfaces`。本仓库里不要再新建同名模块。任务 0 必须在本仓库环境（当前的 numpy）下跑通，不能只在 lingbot-touch 自己的环境里验证。
 
