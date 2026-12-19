@@ -10,7 +10,8 @@
     "finger_slot_note": "single sensor: every token has the same finger id, RoPE only sees differences, so the slot does not change the latent",
     "image_size_wh": [320, 240],
     "image_crop_border": 0.142857,
-    "image_axes": "x right, y down, viewed by the camera from inside the gel looking out"
+    "image_axes": "x right, y down, viewed by the camera from inside the gel looking out; the image is not mirrored (no flip in the collector, confirmed by the broken corner)",
+    "frame_rate": "about 18.8 Hz of distinct images; at the 21 Hz control rate 15.1% of GelSight frames repeat the previous one (Cup_top_1216_phases_21hz: 57419 distinct of 67650)"
   },
 
   "layout": {
@@ -25,37 +26,42 @@
   },
 
   "orientation": {
-    "upright_view": "rotate the raw image 90 degrees counter-clockwise",
-    "upright_up": "+image x, towards the gripper tip (canonical +y)",
-    "upright_right": "+image y, the left arm's clockwise direction",
-    "canonical_axes_after_left_to_right_mirror": {
-      "x": "+image y",
-      "y": "+image x",
+    "upright_view": "rotate the raw image 90 degrees clockwise",
+    "upright_up": "-image x, towards the gripper tip (canonical +y)",
+    "upright_right": "-image y, clockwise seen from above (from the flange towards the cup)",
+    "canonical_axes": {
+      "x": "+image y = y cross z, counter-clockwise seen from above",
+      "y": "-image x, towards the gripper tip",
       "z": "camera viewing direction, out of the gel towards the object"
     },
-    "assumption": "the camera image is not software-flipped; check once with a cap-twisting episode"
+    "evidence": [
+      "broken corner (image top-left, small x and small y) sits at the lower right of the gel when facing the gel with the tip pointing down: small x = tip side, small y = clockwise side",
+      "while tightening (joint 6 increasing in all 841 grasps) the markers shift to +image y; the gel surface is pushed against the finger's motion, so +image y is counter-clockwise seen from above",
+      "the image axes then form a right-handed frame with the viewing direction, so no mirror is needed"
+    ]
   },
 
   "geometry": {
     "geometry_space": "sensor_xyz",
     "sensor_xyz_rule": "u = (col - 4) * 1.8 mm along image x, v = (row - 3) * 1.8 mm along image y, z = 0 (flat gel, nominal grid centred on the middle marker)",
-    "mirror_before_rotation": "negate v (image y); hand_convention becomes canonical_right",
+    "mirror": "none: the image frame is already right-handed, so hand_convention is canonical_right without mirroring",
     "calibration": {
-      "rotation": [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+      "rotation": [[0, 1, 0], [-1, 0, 0], [0, 0, 1]],
       "coordinate_origin": [0.0, 0.0, 0.0],
       "radius_mm": null,
       "offset_xyz": [0.0, 0.0, 0.0]
     },
     "radius_mm_by_modality": {"visuotactile": 12.2, "magnetic": 10.2},
     "radius_note": "matches the median nearest-neighbour spacing of visuotactile_096 (0.147) or magnetic_096 (0.177); origin/offset only translate, which RoPE ignores",
-    "result": "canonical x = v_img_mm / r, y = u_img_mm / r, z = 0"
+    "result": "canonical x = v_img_mm / r, y = -u_img_mm / r, z = 0"
   },
 
   "signal": {
     "stored_channels": ["dx_mm", "dy_mm", "Z"],
     "stored_meaning": "dx, dy: marker displacement from the reference frame along image x / y in mm; Z: mean ||I - I0|| around the marker in grey levels",
-    "mirror_before_rotation": "negate dy",
-    "canonical_channels": {"X": "+dy_mm", "Y": "+dx_mm", "Z": "Z"},
+    "mirror": "none",
+    "canonical_channels": {"X": "+dy_mm", "Y": "-dx_mm", "Z": "Z"},
+    "tracking_note": "a slip can move markers more than half a pitch (0.9 mm) between two GelSight images; nearest-marker tracking then locks onto the neighbour. The last tightening stroke of most episodes slips, so its dx, dy are not reliable yet",
     "reference_frame": "dataset: episode frame 0; robot: one no-contact frame after power-up",
     "z_baseline_and_deadband": null,
     "scales_xyz": [1.0, 1.0, null],
@@ -71,7 +77,7 @@
     "window_frames": 16,
     "tubelet_size": 2,
     "control_hz": 21,
-    "control_hz_note": "pretraining visuotactile data is 30 Hz; revisit together with the 42 Hz recording question",
+    "control_hz_note": "pretraining visuotactile data is 30 Hz and uniform; here GelSight gives about 18.8 Hz of distinct images and 15.1% repeated frames at 21 Hz, so some tubelets hold two identical frames. Repeats are kept because the robot sees the same pattern. Revisit with the frame-rate question",
     "bundle": "checkpoints/lingbot-touch-tiny",
     "bundle_sha256": null
   }

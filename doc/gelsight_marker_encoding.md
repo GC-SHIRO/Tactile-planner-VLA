@@ -15,17 +15,17 @@
 
 ## 1. 数据来源
 
-数据集是 `dobot@192.168.20.118:~/Gelsight/dataset_lerobot/Cup_top_1216`（LeRobot v3.0，95 条 episode，7 维左臂，`fps=42`）。GelSight 画面在 `observation.images.gelsight` 视频里。
+数据集是 `dobot@192.168.20.118:~/Gelsight/dataset_lerobot/Cup_top_1216`（LeRobot v3.0，95 条 episode，7 维左臂，`fps=42`）。GelSight 画面在 `observation.images.gelsight` 视频里。之后的标准数据集是 `Cup_top_1216_phases_21hz`（加了阶段标签、剔除 episode 3、已降到 21 Hz），本文的统计和图仍来自 `Cup_top_1216`，编码流程对两者相同。
 
 这一路画面经过了三步处理：
 
-1. **采集**（`X-Trainer-Data-tui/dobot_control/cameras/gelsight_camera.py`）：GelSight Mini 是免驱 USB 摄像头，输出 MJPG 3280×2464，约 25 fps。四边各裁 1/7（同 gsrobotics 的 `resize_crop_mini`），缩放到 320×240，存成质量 95 的 JPEG。控制循环不限速（约 42 Hz），每次录制取最新一帧。
+1. **采集**（`X-Trainer-Data-tui/dobot_control/cameras/gelsight_camera.py`）：GelSight Mini 是免驱 USB 摄像头，输出 MJPG 3280×2464。四边各裁 1/7（同 gsrobotics 的 `resize_crop_mini`），缩放到 320×240，存成质量 95 的 JPEG。控制循环不限速（约 42 Hz），每次录制取最新一帧。
 2. **转换**（`~/Gelsight/convert/convert_screw_to_lerobot.py`）：JPEG 重新编码成 h264 视频（yuv420p，crf 18）。
 3. **抽帧**：按计划用 21 Hz，也就是只取 episode 内的偶数帧号（`STEP = 2`）。
 
 这三步带来两个已知问题：
 
-- **42 Hz 里有重复帧**：传感器只有约 25 fps，所以 42 Hz 的数据里大约四成是重复帧，降到 21 Hz 后仍会有少量重复。这一点由采集方式推断，还没有逐帧统计。
+- **重复帧**：按原始 JPEG 的哈希统计，GelSight 实际只有约 18.8 Hz 不同的图像，每张在 42 Hz 下重复 2 到 3 次。降到 21 Hz 后，`Cup_top_1216_phases_21hz` 里 15.1% 的 GelSight 帧与上一帧完全相同（每条 episode 12% 到 17.5%），另有约 5% 的不同图像落在奇数帧上被丢掉。重复帧的位移变化为 0，逐帧跟踪可以直接处理。
 - **两次有损压缩**：JPEG 之后又转 h264，这抬高了 Z 的噪声底线。
 
 ## 2. 编码流程
@@ -128,6 +128,8 @@ episode 53 全程是 9 个"抓—拧—松"循环，每个约 4 s：
 3. **Z 混入剪切**：纯剪切时胶面整体平移也会改变明暗，例如 episode 33 第 622 帧，整片 Z 都升到约 14。所以 Z 不能单独当作法向量使用。
 4. **参考帧依赖第 0 帧**：如果某条 episode 开头已经接触，或者光照有漂移，整条的零点都会偏。目前 95 条的首帧和中位图偏差都很小（平均约 1 个灰度级）。
 5. **压缩噪声**：从 `collect_data` 的原始 JPEG 直接提取可以少一次压缩，但那里的帧率是 42 Hz，同样要隔帧取。
+6. **滑移**：每条 episode 的最后一次拧紧大多会滑移。两张 GelSight 图之间标记点可能移动超过半个点距（约 0.9 mm），按最近点匹配会配到相邻的点上，这一段的 dy 读成约 −7 到 −12 px（12 条抽查 episode 全部如此）。逐帧跟踪也解决不了这种跳变，需要稠密光流补充或把它标记为滑移。这一段的 Z 仍可用。
+7. **拧紧时的剪切方向**：从接触稳定到转到最大角度，标记点平均位移 dx、dy 都为正、大小相近，方向约 45°（114 次拧紧里 90% 以上如此）。dy 是拧紧扭矩带来的横向剪切，随瓶盖越拧越紧而增大；dx 是沿手指朝根部的分量，来源还没有解释清楚。
 
 ## 5. 与 LingBot-Touch 的关系（待定）
 
@@ -139,7 +141,7 @@ LingBot-Touch 的视觉触觉分支预训练时只见过标量 Z（XY 为 0）�
 
 对齐到 LingBot-Touch 的参数（LingBot-Touch 官方没有 GelSight 适配，这些是我们自己定的）见 `configs/xtrainer/tactile.json` 草稿和计划第 4 节。要点：
 
-- **朝向**：原始图像逆时针转 90° 为正视图，正视图的上指向夹爪尖端，右是左臂的顺时针方向。左手镜像加旋转后，规范 x = 原图 y、规范 y = 原图 x、z = 相机视线方向，信号 `[X, Y, Z] = [dy_mm, dx_mm, Z]`。
+- **朝向**：原始图像顺时针转 90° 为正视图，正视图的上（原图 −x）指向夹爪尖端，右（原图 −y）是从上往下看的顺时针方向。图像没有镜像，不需要左手镜像，只用一个纯旋转：规范 x = 原图 +y、规范 y = 原图 −x、z = 相机视线方向，信号 `[X, Y, Z] = [dy_mm, −dx_mm, Z]`。依据是坏角位置（原图左上角，实物上正对胶面、指尖朝下时在右下方）和拧紧时标记点往原图 +y 移动。
 - **点位**：用 1.8 mm 名义点阵，按模态取指尖半径 12.2 mm（`visuotactile`）或 10.2 mm（`magnetic`），使点间距与对应的 96 点参考布局一致。
 - **无关项**：手指槽和平移不影响 latent（RoPE 是相对编码，单指时手指编号之差恒为 0）。
 
