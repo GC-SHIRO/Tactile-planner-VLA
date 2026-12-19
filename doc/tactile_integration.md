@@ -77,8 +77,8 @@ LingBot-Touch 官方没有 GelSight 的适配。仓库、论文、Hugging Face �
 | 重采样 | 不重采样，直接用 63 个标记点。`prepare_pretraining_reference_input` 的 240×240 形变图通路要求五指齐全，这一版不能用 | 已定 |
 | 几何 | `sensor_xyz` 用名义点阵：`u = (col − 4) × 1.8 mm`（沿原图 x），`v = (row − 3) × 1.8 mm`（沿原图 y），`z = 0`（平面胶，中心在中间那个标记点）。不镜像，直接用四键标定：`rotation = [[0,1,0],[-1,0,0],[0,0,1]]`（z 不动、面内转 90°，行列式 +1，把 `(u, v, 0)` 变成 `(v, −u, 0)`），`coordinate_origin = 0`、`offset_xyz = 0`（RoPE 是相对编码，平移不影响 latent），`radius` 按模态取：`visuotactile` 12.2 mm、`magnetic` 10.2 mm，使点间距等于 `visuotactile_096`（0.147）或 `magnetic_096`（0.177）的中位最近邻间距。结果：规范 x 范围 ±0.44 / ±0.53，y 范围 ±0.59 / ±0.71，落在参考指腹之内。不要把局部贴片拉伸成整个指尖 | 已定，`radius` 随模态 |
 | 信号 | 每点 `[dx_mm, dy_mm, Z]`；送进编码器时按朝向换成 `[X, Y, Z] = [dy_mm, −dx_mm, Z]`，与位置用同一个旋转。dx、dy 是标记点相对参考帧的位移，x 向右、y 向下（图像坐标），反映剪切和扭转。Z 是标记点周围去掉标记点像素后的 `‖I−I0‖` 均值（灰度级），反映接触，构造上非负。送进编码器有两种接法，要用实验决定：只送 Z 走 `visuotactile`（`measurement="z"`，分布内但丢掉剪切），或三轴走 `magnetic`（`measurement="xyz"`，形态接近但违反"按传感原理选模态"）。三轴走 `visuotactile` 不考虑：该分支预训练时 XY 恒为 0 | 量已定，模态待定 |
-| 零点 | 参考帧 `I0`：数据集里是每条 episode 的第 0 帧（95 条首帧一致）；真机上是上电后无接触时采的一帧。坏角点的 Z 比噪声底线高 2 到 3 倍，给它单独减一个固定偏置，训练和真机用同一个值。Sharpa 样本里无接触的点严格为 0、只有约 8% 的点非零，而我们的 Z 无接触时有约 2.7 的底噪，所以 Z 还要按点减基线并加死区，使无接触为 0 | 参考帧已定，偏置、基线和死区待定 |
-| 量程 | `scales_xyz`：dx、dy 先按 ±1 mm 对应 ±1；Z 没有物理单位，去基线后选 `s_z` 使接触点的 p99 落在 0.7 左右（Sharpa 样本的非零点中位数 0.34、p99 0.73）。Cup_top_1216 上接触帧 Z 中位数约 14，接触带 25 到 30 | XY 已定，Z 待定 |
+| 零点 | 参考帧 `I0` 是单独一帧原始图像，不取多帧平均（8 帧平均会把无接触基线从 2.4 拉到 1.95，常数就对不上了）。数据集里是每条 episode 的第 0 帧；真机上是每条 episode 开始时、夹爪张开无接触、传感器预热之后采的一帧。不能只在上电时采一次：传感器预热时图像会漂移（前约 25 分钟红色通道下降约 6.3 个灰度级），沿用上电时的参考帧，每个点会比基线高约 4.5。运行时在已知无接触的时刻检查 62 个点的 Z 中位数，应约为 2.4，超过 3 就重新采参考帧。Z 去零点用软阈值：`Z' = max(Z − 2.43 − 2.32·[i=0] − d_i, 0)`，`d_i` 一般取 1.5，坏角点取 3.0（它噪声更大，一条 episode 内还会上漂约 0.95）。常数取自原始 JPEG，和转换用的是同一批图像；用 h264 视频算会得到另一组值（基线 3.01、坏角偏置 2.12、`s_z` 34），两套不能混用。真机端要用同样的裁剪和缩放，为了完全一致再做一次 q95 的 JPEG 编解码。结果：非坏角点在无接触帧里非零的只有 0.03%，接触帧里 85.9% 的点非零 | 已定（`z_stats.py --source raw`） |
+| 量程 | `scales_xyz = [1, 1, 36]`：dx、dy 按 ±1 mm 对应 ±1；Z 取接触帧非零点的 p99（25.2）除以 0.7，即 36。缩放后所有非零点中位数 0.306、p99 0.758（Sharpa 样本 0.343、0.729）。只有 0.05% 的点会被裁剪，几乎都是行程末尾和最后松开时的滑移尖峰。全部点里约 45% 非零，Sharpa 约 8%：夹爪 53% 的时间是闭合的，瓶盖盖住了大半个胶面。这是任务本身带来的密度差异，不是标定错误，不要靠加大死区去掩盖 | 已定 |
 | 归一化 | 只在策略里调用 `prepare_sensor_input` 时发生一次：除以 `scales_xyz`，然后 Z 裁到 `[0,1]`、XY 裁到 `[-1,1]`。这一步不减零点，所以数据集和真机 payload 里存的都是"已去零点、未除量程"的物理量。监控裁剪比例 | 已定 |
 | 时间窗 | T 能被 `tubelet_size` 整除。先用 Tiny（tubelet 为 2），T=16。T 按 21 Hz 控制帧计数，约 0.76 s | 已定 |
 | 模型包 | `checkpoints/lingbot-touch-tiny/` 里成对的 `config.json` 和 `encoder.pt`，以及 `encoder.pt` 的 sha256 | 待下载 |
@@ -131,7 +131,7 @@ GelSight 必须按录制帧对齐采样：每个控制帧一份。原始录制�
 剩下的：
 
 1. 按第 3 节安装依赖、下载模型包。
-2. 补齐 `configs/xtrainer/tactile.json` 里的 `null` 项：Z 的基线和死区、`s_z`、坏角点的 Z 偏置。手指槽、朝向和四键标定已经写进草稿，朝向已用坏角位置和拧紧时的剪切方向核对过，不需要镜像。不填假标定。
+2. Z 的基线、死区、`s_z` 和坏角偏置已用 `tools/gelsight_visualize/z_stats.py` 在全部 94 条 episode 上统计并写进 `tactile.json`，结果经过另一次独立复算核对。手指槽、朝向和四键标定已经写进草稿，朝向已用坏角位置和拧紧时的剪切方向核对过，不需要镜像。真机上要先录一段无接触数据，核对实时画面的噪声底线。
 3. 用 Cup_top_1216 的真实窗口 `[T, 63, 3]`，在本仓库环境里对两种接法各跑一次 `prepare_sensor_input(..., finger_names=[<槽名>], ...)` 和 `load_encoder(...).encode`：`visuotactile` 加 `measurement="z"`，以及 `magnetic` 加 `measurement="xyz"`。打印 `latent.shape`、`address.time_id.shape`、`address.finger_id.shape`。T、M、手指槽和有限值都要与契约一致。准备好的 `coverage_mask` 只有一个手指槽为 `True`，`finger_id` 只出现这一个槽号。记录裁剪比例。
 4. 用线性探针比较两种接法的 latent（接触/无接触、拧的进度），定下 `tactile_modality`。
 
@@ -158,6 +158,14 @@ X-Trainer 这一版的策略配置写明 7 维状态和动作、两路相机。�
 
 完成标准：配置能表达第 1 节的观测集合。`use_tactile=false` 时不要求 GelSight 特征。
 
+已完成。实现时比上面的清单多了四个字段，打开触觉时都必填：
+
+- `tactile_bundle_config_sha256`：模型包 `config.json` 的 sha256。只校验 `encoder.pt` 不够：改 `num_heads` 或 RoPE 参数不改变权重形状，LingBot 自己的加载器照样接受。
+- `tactile_latent_dim`、`tactile_tubelet_size`：读出模块的形状必须只靠策略配置就能还原，`from_pretrained` 和 LoRA 加载 base 时不用打开模型包；加载编码器时再拿这两个值和模型包核对。`tactile_window` 必须能被 `tactile_tubelet_size` 整除。
+- `tactile_signal_rotation`：把存储的 `[dx, dy, Z]` 转到规范坐标的 3×3 旋转，和生成 `tactile_pos_xyz` 用的是同一个，只转 XY 平面。配置本身无法核对两者是否来自同一份标定，要由生成它们的代码保证。
+
+`(tactile_modality, tactile_measurement)` 只允许 `(visuotactile, z)` 和 `(magnetic, xyz)`。测试在 `tests/xtrainer/test_tactile_config.py`，包括训练实际走的路径：`--policy.path` 加命令行覆盖。
+
 ### 任务 2：读出模块，先不接进 Pi05
 
 新增 `src/lerobot/policies/pi05/tactile.py`。
@@ -168,6 +176,17 @@ X-Trainer 这一版的策略配置写明 7 维状态和动作、两路相机。�
 - `C` 用编码器的 `target_dim`，不写死。
 
 完成标准：用任务 0 的样本，读出形状正确，编码器参数没有梯度。
+
+已完成（`src/lerobot/policies/pi05/tactile.py`，测试 `tests/xtrainer/test_tactile_readout.py`）：
+
+- `TactileReadout(latent_dim, width, num_time_ids, num_queries=8, num_heads=8)`：K 个 query 做一层 cross-attention。key 是 `LayerNorm(latent)` 加时间嵌入，value 是 `LayerNorm(latent)`，然后接残差、LayerNorm、Linear 到 `width`。latent 会被 detach，并转成模块的 dtype。
+- `load_tactile_encoder(...)`：在导入 LingBot 之前先校验两个 sha256，加载后核对 `target_dim` 和 `tubelet_size`，返回冻结、处于 eval 的编码器。
+- `read_bundle_config(...)`：只用 json 解析 `config.json`，不加载权重。
+- `build_tactile_input(...)`：先用 `rotation` 把信号转到规范坐标，再插入手指维，调用 `prepare_sensor_input`。时间轴从旧到新。
+- `scaled_clip_fraction(...)`：统计缩放后会被裁剪的比例。
+- `encode_tactile(...)`：在 `no_grad` 下编码。
+
+导入这个模块不会导入 LingBot，没装 LingBot 时依赖它的测试会自动跳过。
 
 ### 任务 3：插进前缀
 
@@ -262,6 +281,6 @@ X-Trainer 这一版的策略配置写明 7 维状态和动作、两路相机。�
 
 ## 7. 实现顺序
 
-任务 0 已经定下点阵、信号定义和参考帧，手指槽、朝向和四键标定也已写进 `tactile.json` 草稿并用数据核对过，剩下的是 Z 的基线、死区和量程、坏角偏置、滑移段的跟踪、模型包和模态对比。代码可以从任务 1、2 同时开始，任务 3 依赖 2，任务 4、5 依赖 0 和 3，任务 6 依赖 5 的检查点字段，任务 7 跟着每一项写。
+任务 0 已经定下点阵、信号定义和参考帧，手指槽、朝向和四键标定也已写进 `tactile.json` 草稿并用数据核对过，Z 的基线、死区、量程和坏角偏置也已统计写入，剩下的是滑移段的跟踪、模型包和模态对比。代码可以从任务 1、2 同时开始，任务 3 依赖 2，任务 4、5 依赖 0 和 3，任务 6 依赖 5 的检查点字段，任务 7 跟着每一项写。
 
 GelSight 的读取方式已由采集端确定（V4L2 摄像头，见第 5 节），不需要等 SDK。标记点编码是转换和真机共用的同一份代码；它在 42 Hz 下逐帧跟踪的版本，要在任务 4 之前写好并用可视化工具核对。

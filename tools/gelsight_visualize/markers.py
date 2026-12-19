@@ -65,18 +65,21 @@ def _video(root: Path, row) -> tuple[Path, float]:
     return path, float(row[f"videos/{GEL_KEY}/from_timestamp"])
 
 
-def decode_frames(root: Path, row, frame_ids=None) -> dict[int, np.ndarray]:
-    """Decode episode frames (episode-local indices at SRC_FPS). ``None`` = every STEP-th frame."""
+def decode_frames(root: Path, row, frame_ids=None, fps: float = SRC_FPS, step: int = STEP) -> dict[int, np.ndarray]:
+    """Decode episode frames (episode-local indices at ``fps``). ``None`` = every ``step``-th frame.
+
+    The defaults fit the 42 Hz ``Cup_top_1216``; pass ``fps=21, step=1`` for ``Cup_top_1216_phases_21hz``.
+    """
     path, t0 = _video(root, row)
     n = int(row["length"])
-    wanted = set(range(0, n, STEP)) if frame_ids is None else set(frame_ids)
+    wanted = set(range(0, n, step)) if frame_ids is None else set(frame_ids)
     out: dict[int, np.ndarray] = {}
     with av.open(str(path)) as container:
         stream = container.streams.video[0]
         first = min(wanted)
-        container.seek(int(max(t0 + first / SRC_FPS - 0.5, 0) / stream.time_base), stream=stream, backward=True)
+        container.seek(int(max(t0 + first / fps - 0.5, 0) / stream.time_base), stream=stream, backward=True)
         for frame in container.decode(stream):
-            k = int(round((float(frame.pts * stream.time_base) - t0) * SRC_FPS))
+            k = int(round((float(frame.pts * stream.time_base) - t0) * fps))
             if k > max(wanted):
                 break
             if k in wanted and k not in out:
