@@ -1,12 +1,12 @@
 # GelSight 标记点编码：RGB → 每点 (dx, dy, Z)
 
-本文记录把 GelSight Mini 的 RGB 画面编码成"每个标记点三个数"的做法。它是 [触觉接入计划](tactile_integration.md) 里"触觉量"的候选来源，目前只用于可视化和检查数据，还没有接进转换脚本和策略。
+本文记录把 GelSight Mini 的 RGB 画面编码成"每个标记点三个数"的做法。它是 [触觉接入计划](tactile_integration.md) 里"触觉量"的来源。数据集转换（`scripts/xtrainer/add_tactile_to_dataset.py`）和这些工具用的是同一份实现，以后真机客户端也用它。
 
-代码在 `tools/gelsight_visualize/`：
+编码本身在 `deploy/xtrainer/real/hardware/gelsight_markers.py`：标记点检测、点阵拟合（`check_reference` 要求 7×9、63 个点）、跟踪、Z，以及按 `tactile.json` 换成存储单位的 `load_contract` / `to_stored`。只依赖 numpy 和 opencv。工具在 `tools/gelsight_visualize/`：
 
 | 文件 | 作用 | 依赖 |
 | --- | --- | --- |
-| `markers.py` | 解码、标记点检测、点阵拟合、跟踪、Z | numpy、opencv、av、pandas |
+| `markers.py` | 解码数据集视频；编码部分从上面的共用模块转出 | numpy、opencv、av、pandas |
 | `extract.py` | 命令行：随机抽样或整条 episode，输出 `.npz` | 同上（`xtrainer-pi05` 环境） |
 | `plot_samples.py` | 抽样结果画成网格图 | numpy、matplotlib |
 | `render_video.py` | 整条 episode 渲染成视频 | numpy、matplotlib、ffmpeg（libx264） |
@@ -183,4 +183,18 @@ python3 tools/gelsight_visualize/render_video.py /tmp/gel/ep53.npz /tmp/gel/ep53
 - 整条 episode 的 `.npz` 约 300 MB（826 帧）。
 - `extract.py` 从 `meta/info.json` 读录制帧率：42 Hz 的 `Cup_top_1216` 隔帧取，21 Hz 的 `Cup_top_1216_phases_21hz` 每帧都取。
 - Z 统计：`python tools/gelsight_visualize/z_stats.py --root ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz --raw ~/Gelsight/datasets/Cup_top_1216/collect_data --cache /tmp/gel_z --out /tmp/gel_z/summary.json --source raw --workers 16`。
-- 点阵和坏角的参数是针对这块胶写死的（`markers.py` 顶部的常量）。换胶后要重新确认间距 1.8 mm 和坏角位置。
+- 点阵和坏角的参数是针对这块胶写死的（`gelsight_markers.py` 顶部的常量）。换胶后要重新确认间距 1.8 mm 和坏角位置。
+
+生成带触觉的数据集（从仓库根目录运行，约 1 分钟）：
+
+```bash
+PYTHONPATH=src python scripts/xtrainer/add_tactile_to_dataset.py \
+    --src ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz \
+    --raw ~/Gelsight/datasets/Cup_top_1216/collect_data \
+    --out ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_tactile --workers 16
+```
+
+- 只读源数据集。输出目录已存在、或与源相同，直接拒绝。
+- 第 t 帧对应原始 JPEG `gel1Img/{2t+1}.jpg`，参考帧是第 0 帧，编码后用 `to_stored` 换成 `[dx_mm, dy_mm, Z']`（已去零点、未除量程）。缺图、点阵不是 7×9、有跟丢的点（NaN）、帧数对不上，都直接报错并删掉写了一半的输出，不跳过。
+- 输出比源数据集多一列 `observation.tactile.gelsight`（float32，`[63, 3]`，parquet 里是 HF `Array2D`），去掉 `observation.images.gelsight` 视频。另两路视频是源文件的硬链接，不要原地改这些 mp4，否则两个数据集一起变。统计量用 LeRobot 自己的 `compute_episode_stats` / `aggregate_stats` 计算，按 3 个通道汇总，形状是 `(3,)`，不是每点一份。来源记录在 `meta/tactile.json`（契约 sha256、源路径、每条 episode 的 `pitch_px`）。
+- 2026-12-19 在 118 上生成：94 条 episode、67,650 帧，没有跟丢的点；编码 48 秒，总共 54 秒；新增占用约 44 MB。与改动前的 `z_stats.py --source raw` 缓存加契约零点逐位相同（全部 94 条）。按第 6 节的帧选取，无接触帧非坏角点非零 0.032%，接触帧非零 85.9%，接触非零点 p99 25.2，与契约一致。

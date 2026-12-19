@@ -232,12 +232,16 @@ def test_server_warmup_failure_prevents_readiness():
 def test_launcher(tmp_path):
     meta = tmp_path / "meta"
     meta.mkdir()
-    features = {key: {"shape": [14], "dtype": "float32", "names": JOINT_NAMES}
+    # The training entry is the left-arm version (7 joints, top + left_wrist); the deploy side
+    # (CAMERAS, 14-dim) moves to it in plan task 6.
+    from scripts.xtrainer.train_pi05 import CAMERA_KEYS as TRAIN_CAMERAS
+    from scripts.xtrainer.train_pi05 import JOINT_NAMES as TRAIN_JOINTS
+
+    features = {key: {"shape": [7], "dtype": "float32", "names": TRAIN_JOINTS}
                 for key in ("action", "observation.state")}
-    features.update({f"observation.images.{name}": {"shape": [8, 10, 3], "dtype": "video"}
-                     for name in CAMERAS})
+    features.update({key: {"shape": [8, 10, 3], "dtype": "video"} for key in TRAIN_CAMERAS})
     (meta / "info.json").write_text(json.dumps({"codebase_version": "v3.0", "features": features}))
-    (meta / "stats.json").write_text(json.dumps({key: {"q01": [0]*14, "q99": [1]*14}
+    (meta / "stats.json").write_text(json.dumps({key: {"q01": [0]*7, "q99": [1]*7}
                                                for key in ("action", "observation.state")}))
     args = argparse.Namespace(dataset_root=str(tmp_path), repo_id="xtrainer/pi05",
         resume=None, policy_path="local/base", steps=2, batch_size=1, device="cpu", output_dir=None)

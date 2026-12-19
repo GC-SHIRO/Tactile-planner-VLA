@@ -443,6 +443,11 @@ class PI05Config(PreTrainedConfig):
         return list(range(-horizon, 1, self.memory_stride))
 
     @property
+    def tactile_observation_key(self) -> str | None:
+        """Dataset key that gets the tactile window (read by ``datasets.factory.resolve_delta_timestamps``)."""
+        return TACTILE_GELSIGHT_KEY if self.use_tactile else None
+
+    @property
     def tactile_observation_delta_indices(self) -> list[int] | None:
         """Frame offsets of the tactile window: the last `tactile_window` frames ending at 0."""
         if not self.use_tactile:

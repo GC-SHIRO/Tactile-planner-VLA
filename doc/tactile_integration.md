@@ -219,8 +219,8 @@ X-Trainer 这一版的策略配置写明 7 维状态和动作、两路相机。�
 
 任务 3 之外还有两处没接上，会挡住第一次真实训练：
 
-1. `datasets/factory.py` 的 `resolve_delta_timestamps` 还没对 GelSight 用 `tactile_observation_delta_indices`，这属于任务 4。现在训练 batch 拿到的是 `[B, 63, 3]`，策略会直接报错，不会默默用错数据训练。
-2. 默认归一化（`normalize_observation_keys=None`）会对 GelSight 做 QUANTILES 归一化，这属于任务 5。几乎不接触的点 q01 = q99 = 0，Z 会被放得极大，而且不报错。任务 5 必须把它排除。
+1. `datasets/factory.py` 的 `resolve_delta_timestamps` 还没对 GelSight 用 `tactile_observation_delta_indices`，这属于任务 4。现在训练 batch 拿到的是 `[B, 63, 3]`，策略会直接报错，不会默默用错数据训练。（已在任务 4 修好。）
+2. 默认归一化（`normalize_observation_keys=None`）会对 GelSight 做 QUANTILES 归一化，这属于任务 5。LeRobot 对这个特征只按通道存统计量，QUANTILES 会把没有接触的 Z' = 0 变成 -1，并改掉剪切的尺度，编码器看到的就不是它预训练时的信号，而且不报错。任务 5 必须把它排除。（已在任务 5 修好。）
 
 ### 任务 4：数据集
 
@@ -246,6 +246,14 @@ X-Trainer 这一版的策略配置写明 7 维状态和动作、两路相机。�
 
 完成标准：转换后的 `meta/info.json` 仍是 v3.0，`fps` 为 21，帧数约为原来的一半。抽一帧得到的触觉窗口是 `[T, 63, 3]`，开头帧的填充是最早一帧的重复。用 `tools/gelsight_visualize` 对同一 episode 画图，与转换结果一致。
 
+已完成（数据部分）：标准数据集已经固定，不重新转换，改为从它派生一份带触觉的数据集。
+
+- 标记点编码移到 `deploy/xtrainer/real/hardware/gelsight_markers.py`（只依赖 numpy 和 opencv），`tools/gelsight_visualize` 改为引用它。和改动前的代码对比，真实帧上的结果逐位相同。
+- `scripts/xtrainer/add_tactile_to_dataset.py` 从原始 JPEG 计算触觉，生成 `~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_tactile`：多一列 `observation.tactile.gelsight`（float32，`[63, 3]`），去掉 GelSight 视频，`top`、`left_wrist` 视频是硬链接；`fps`、版本和帧数不变。参考帧仍是每条 episode 的第 0 帧，一步跟踪，没有改成上面说的逐帧累积。
+- 用 LeRobot 的 `LeRobotDataset` 核对过：特征只剩两路相机加触觉；16 帧窗口是 `[16, 63, 3]`，episode 开头用最早一帧填充，`_is_pad` 正确；数值与 `z_stats.py` 缓存加契约零点逐位相同；两路视频和其他列与源数据集一致；源数据集没有变化。测试在 `tests/xtrainer/test_gelsight_markers.py` 和 `tests/xtrainer/test_add_tactile_dataset.py`。
+- 两个转换脚本支持单臂格式这一条没有做。统计量是 LeRobot 按通道算的 `(3,)`，GelSight 仍必须排除在归一化之外（任务 5）。
+- `resolve_delta_timestamps` 对 `observation.tactile.gelsight` 用 `tactile_observation_delta_indices`（16 帧）。配置里的 `tactile_observation_key` 给出这个键，`rename_map` 也照常生效。打开触觉而数据集没有这个字段时直接报错。测试在 `tests/xtrainer/test_tactile_training_data.py`。
+
 ### 任务 5：训练入口和归一化
 
 改 `scripts/xtrainer/train_pi05.py`、`src/lerobot/policies/pi05/processor_pi05.py`。
@@ -255,6 +263,21 @@ X-Trainer 这一版的策略配置写明 7 维状态和动作、两路相机。�
 - 用 `--peft` 并打开触觉时，把读出模块加进 `_get_default_peft_targets` 的 `modules_to_save`。LoRA 适配器里没有它的预训练权重，不整模块保存就会在加载时丢掉。这与现有 `model.proprio_history_proj` 的处理相同。全参微调时不需要这一步。
 
 完成标准：打开触觉后，可训练参数只比关闭时多出读出模块。检查点不包含 `encoder.pt`，加载时编码器仍从 `tactile_bundle` 读取，并通过 sha256 校验。
+
+已完成：
+
+- 归一化：Pi05 预处理器的归一化步骤只拿到去掉 `observation.tactile.gelsight` 之后的特征，所以不会碰触觉；状态和动作照旧。保存后重新加载的预处理器同样跳过它。这比设 `normalize_observation_keys` 更直接，效果相同。
+- prompt 里的状态来自 7 维 `observation.state`，不需要另外改。PEFT 的 `modules_to_save` 在任务 3 已经加上。
+- `train_pi05.py` 改成单左臂版本：7 维状态，只接受 `top`、`left_wrist` 两路相机（带 `right_wrist` 或 GelSight 视频的数据集会被拒绝），可选的 `observation.tactile.gelsight` 必须是 float32 `[63, 3]`。`validate_resume` 同样改成 7 维，并检查打开触觉的检查点有这个输入。
+- 新增 `--tactile`：从 `tactile.json` 生成全部 `tactile_*` 字段（63 个点的坐标由点阵、旋转和所选模态的半径算出，与模态对比时用的一致），在启动训练前核对模型包的两个 sha256，数据集没有触觉字段就报错。`--resume` 不接受 `--tactile`，以检查点自己的配置为准。
+- 在 118 上用真实数据核对过（CPU，`pi05_base` + `lingbot-touch-tiny` + 派生数据集）：取样得到 `[2, 16, 63, 3]`，episode 开头那条填充 15 帧；预处理后触觉逐位不变，状态落在 [-1, 1]；前向损失 0.571，是有限值；编码器输出 `(2, 504, 768)`。这次用固定 token 代替分词器；118 上 `~/Pi05/X-Trainer-Pi05-Lerobot/models/pi05-base` 带有 `tokenizer/`，用 `--policy-path` 指向它（或在仓库里放 `models/pi05-base`）时 `train_pi05.py` 会自动使用，独立审查用它跑通了真实分词和训练启动。
+- `train_pi05.py --tactile --dry-run` 在派生数据集上生成的命令已检查；在原标准数据集上会因为 GelSight 视频被拒绝。
+- 独立审查后修了：
+  - `--resume` 时 lerobot_train 会用配置里的全部特征重建归一化步骤，原来保存的统计量里还有触觉，会被重新归一化。现在归一化步骤的统计量里也去掉触觉，没有统计量的键原样通过；补了模拟续训重载的测试。
+  - 续训一个打开触觉的检查点时，启动脚本也检查数据集有触觉字段。
+  - 半径只按 `radius_mm_by_modality` 取，和模态对比一致，换模态时不用再改 `calibration.radius_mm`。
+  - 派生脚本拒绝把输出放在源数据集里面；原始帧对应关系的测试改成每张原始图位移都不同，错位一帧就会失败。
+- 还没处理：检查点里的 `tactile_bundle` 是训练机上的绝对路径，换机器部署时要能覆盖它（任务 6，sha256 校验保证不会用错文件）。派生数据集 `meta/tactile.json` 里的 `git_commit` 为空，因为是从未提交的副本生成的；`contract_sha256` 已记录。
 
 ### 任务 6：策略服务和真机
 

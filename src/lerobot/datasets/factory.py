@@ -64,6 +64,9 @@ def resolve_delta_timestamps(
     image_indices = (
         explicit_image_indices if explicit_image_indices is not None else cfg.observation_delta_indices
     )
+    # Pi05 with GelSight: one tactile key gets its own window (the last `tactile_window` frames).
+    tactile_key = getattr(cfg, "tactile_observation_key", None)
+    tactile_indices = getattr(cfg, "tactile_observation_delta_indices", None)
     explicit_state_indices = getattr(cfg, "state_observation_delta_indices", None)
     state_indices = (
         explicit_state_indices if explicit_state_indices is not None else cfg.observation_delta_indices
@@ -85,10 +88,18 @@ def resolve_delta_timestamps(
             matched_image_keys.append(key)
         elif policy_key == OBS_STATE:
             indices = state_indices
+        elif tactile_key is not None and policy_key == tactile_key:
+            indices = tactile_indices
         else:
             indices = cfg.observation_delta_indices if policy_key.startswith(OBS_PREFIX) else None
         if indices is not None:
             delta_timestamps[key] = [i / ds_meta.fps for i in indices]
+
+    if tactile_key is not None and tactile_key not in {(rename_map or {}).get(k, k) for k in ds_meta.features}:
+        raise ValueError(
+            f"{type(cfg).__name__} uses tactile input '{tactile_key}', but the dataset has no such feature. "
+            f"Dataset features: {sorted(ds_meta.features)}"
+        )
 
     # A policy asking for an image history that no dataset key can supply would train
     # on single frames without any error, so fail instead of degrading silently.

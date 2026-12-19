@@ -34,6 +34,7 @@ Needs torch, LingBot-Touch (``pip install --no-deps -e third_party/lingbot-touch
 
 import argparse
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -49,6 +50,9 @@ from lerobot.policies.pi05.tactile import (
 )
 
 REPO = Path(__file__).resolve().parents[2]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+from deploy.xtrainer.real.hardware import gelsight_markers  # noqa: E402
 ROUTES = (("visuotactile", "z"), ("magnetic", "xyz"))
 WINDOW = 16
 MARGIN = 10
@@ -64,17 +68,14 @@ L2_GRID = (1e-4, 1e-3, 1e-2, 1e-1, 1.0)
 
 def load_contract(path: Path) -> dict:
     c = json.loads(path.read_text(encoding="utf-8"))
-    z = c["signal"]["z_baseline_and_deadband"]
+    zero = gelsight_markers.load_contract(path)  # Z zero point and mm conversion, shared with the conversion
     rows, cols = c["layout"]["grid_rows_cols"]
     pitch = c["layout"]["marker_pitch_mm"]
     r, k = np.divmod(np.arange(rows * cols), cols)
     uv0 = np.stack([(k - cols // 2) * pitch, (r - rows // 2) * pitch, np.zeros(rows * cols)], 1)
     rotation = np.asarray(c["geometry"]["calibration"]["rotation"], float)
     return {
-        "baseline": float(z["baseline"]),
-        "deadband": float(z["deadband"]),
-        "corner_deadband": float(z["corner_deadband"]),
-        "z_bias": float(c["layout"]["broken_corner_point"]["z_bias"]),
+        "zero": zero,
         "pitch_mm": float(pitch),
         "scales": [float(s) for s in c["signal"]["scales_xyz"]],
         "rotation": rotation,
@@ -89,16 +90,12 @@ def load_contract(path: Path) -> dict:
 
 
 def zero_signal(values: np.ndarray, pitch_px: float, contract: dict) -> tuple[np.ndarray, int]:
-    """[n,63,3] raw [dx_px, dy_px, Z] -> stored units [dx_mm, dy_mm, Z'] (contract zero point)."""
-    out = values.astype(np.float32).copy()
-    out[..., :2] *= contract["pitch_mm"] / pitch_px
-    bias = np.full(out.shape[1], contract["baseline"], np.float32)
-    bias[0] += contract["z_bias"]
-    dead = np.full(out.shape[1], contract["deadband"], np.float32)
-    dead[0] = contract["corner_deadband"]
-    out[..., 2] = np.maximum(out[..., 2] - bias - dead, 0.0)
-    lost = int(np.isnan(out).any(-1).sum())
-    return np.nan_to_num(out, nan=0.0), lost
+    """[n,63,3] raw [dx_px, dy_px, Z] -> stored units [dx_mm, dy_mm, Z'] (contract zero point).
+
+    Lost markers (NaN) are counted and read as 0 here; the dataset conversion refuses them instead.
+    """
+    lost = int(np.isnan(values).any(-1).sum())
+    return gelsight_markers.to_stored(np.nan_to_num(values, nan=0.0), pitch_px, contract["zero"]), lost
 
 
 def load_episodes(root: Path, cache: Path, contract: dict) -> list[dict]:

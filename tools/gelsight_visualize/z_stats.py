@@ -107,10 +107,10 @@ def _encode_episode(
     if sorted(frames) != list(range(n)):
         raise RuntimeError(f"episode {row['episode_index']}: decoded {len(frames)} of {n} frames")
     ref = markers.build_reference(frames[0])
-    if len(ref.centers) != 63 or ref.grid != (7, 9):
-        raise RuntimeError(
-            f"episode {row['episode_index']}: lattice {ref.grid} with {len(ref.centers)} markers"
-        )
+    try:
+        markers.check_reference(ref)
+    except ValueError as e:
+        raise RuntimeError(f"episode {row['episode_index']}: {e}") from e
     values = np.empty((n, 63, 3), np.float32)
     mad = np.full(n, np.nan, np.float32)
     prev = None

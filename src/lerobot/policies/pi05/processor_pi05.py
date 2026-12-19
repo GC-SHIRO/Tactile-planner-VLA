@@ -14,6 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import dataclasses
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
@@ -34,9 +35,10 @@ from lerobot.processor import (
     make_default_policy_processor_steps,
     make_policy_processor_pipelines,
 )
+from lerobot.processor.normalize_processor import NormalizerProcessorStep
 from lerobot.utils.constants import OBS_STATE
 
-from .configuration_pi05 import PI05Config
+from .configuration_pi05 import TACTILE_GELSIGHT_KEY, PI05Config
 
 
 @ProcessorStepRegistry.register(name="pi05_prepare_state_tokenizer_processor_step")
@@ -141,6 +143,25 @@ def make_pi05_pre_post_processors(
     )
 
     steps = make_default_policy_processor_steps(config, dataset_stats)
+    if TACTILE_GELSIGHT_KEY in (config.input_features or {}):
+        # GelSight values are stored zeroed in physical units (mm, mm, Z') and scaled once by the frozen
+        # encoder (tactile_scales_xyz), as in LingBot-Touch pretraining. Dataset quantiles must not
+        # touch them: LeRobot keeps one statistic per channel, so QUANTILES would map Z' = 0 (no contact)
+        # to -1 and rescale shear, and the encoder would see a different signal than it was trained on.
+        # Drop the key from the features and from the stats: lerobot_train --resume reloads the saved
+        # processor with features rebuilt from the config (tactile included), and a key without stats
+        # is passed through unchanged.
+        features = {**config.input_features, **config.output_features}
+        steps = dataclasses.replace(
+            steps,
+            normalize=NormalizerProcessorStep(
+                features={key: feature for key, feature in features.items() if key != TACTILE_GELSIGHT_KEY},
+                norm_map=config.normalization_mapping,
+                stats={key: value for key, value in (dataset_stats or {}).items() if key != TACTILE_GELSIGHT_KEY}
+                if dataset_stats is not None
+                else None,
+            ),
+        )
 
     # OpenPI order: raw → relative → normalize → model → unnormalize → absolute
     input_steps: list[ProcessorStep] = [
