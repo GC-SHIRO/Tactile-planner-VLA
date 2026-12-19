@@ -62,18 +62,21 @@ pip install --no-deps -e "E:\X-Trainer\VTLAs\Ref repo\lingbot-touch"
 
 GelSight 按传感原理属于视觉触觉。LingBot-Touch 自带的视觉触觉样例是 Sharpa 五指、每指 200 个标量点，预训练的视觉触觉布局是指尖球面上的 200、96、32 点，信号只有 Z（XY 恒为 0）。一块 GelSight 对不上这个样例。通用接口允许 `F=1`：调用方传 `finger_names=[<槽名>]` 和形状 `[1,M]` 的 `coverage_mask`，`prepare_sensor_input` 会自动把另外四指补成全零、`coverage_mask=False` 的空槽。不能把同一块胶的读数复制进去。LingBot-Touch 的指南明确写了：部分手输入的下游效果要单独验证。
 
-在改模型之前，先写一份 `configs/xtrainer/tactile.json`。缺任何一项就不要开始任务 4 以后的工作。"状态"一列标出哪些已由 [标记点编码](gelsight_marker_encoding.md) 定下。
+在改模型之前，先写一份 `configs/xtrainer/tactile.json`（草稿已在仓库里，`null` 字段是未定项）。缺任何一项就不要开始任务 4 以后的工作。"状态"一列标出哪些已由 [标记点编码](gelsight_marker_encoding.md) 定下。
+
+LingBot-Touch 官方没有 GelSight 的适配。仓库、论文、Hugging Face 模型卡、项目主页和 GitHub issues 都没有给出 GelSight、DIGIT 或带标记点的平面胶的接法。论文只在相关工作里提到 GelSight；视觉触觉预训练数据来自 Sharpa Wave 的指尖形变图。模型卡只说明视觉触觉信号以"解码后的标量形变或强度放进 Z、XY 为 0"的方式输入，原始 RGB 不是输入。所以下面的对齐是我们自己定的，依据是它的通用接口和 XHand 适配器的做法。
 
 | 项 | 要确定的内容 | 状态 |
 | --- | --- | --- |
-| 安装位置 | 这块胶对应 `thumb, index, middle, ring, pinky` 中的哪一个名字。只占这一个槽 | 待定 |
-| 左右手 | 这块胶装在左手。LingBot-Touch 要求 `canonical_right`，`normalize_positions` 强制 `det(rotation)=+1`，不处理镜像。契约里写明左手点坐标到 canonical-right 的镜像方式（哪一轴取反），并在旋转标定之前做。只有一块胶时，镜像就是把胶面横轴取反，点序不变 | 待定 |
+| 安装位置 | 槽名取 `index`。只有一块胶时所有 token 的手指编号相同，RoPE 只看编号之差，所以选哪个槽都不改变 latent，这一项只是记账 | 已定 |
+| 左右手 | 这块胶装在左手。LingBot-Touch 要求 `canonical_right`，`normalize_positions` 强制 `det(rotation)=+1`，不处理镜像。照 XHand 适配器的做法（左手 `axis_signs = [-1, 1, 1]`），在旋转之前把位置和信号沿同一轴镜像：位置的图像 y 取反，信号的 dy 取反，点序不变 | 已定 |
+| 朝向 | 原始图像逆时针转 90° 为正视图：正视图的上（原图 +x）指向夹爪尖端，即规范 +y；正视图的右（原图 +y）是左臂的顺时针方向。z 取相机视线方向（从胶内朝向物体）。镜像加旋转后，规范 x = 原图 y、规范 y = 原图 x。前提是图像没有被软件翻转，要用一段拧瓶盖的数据核对一次 | 已定，待数据核对 |
 | 布局 | M = 63，即 9×7 标记点；点序先行后列，从图像左上角开始；`coverage_mask` 全为 `True`。坏角里的左上角点 (row 0, col 0) 保留，不设 `False` | 已定 |
 | 重采样 | 不重采样，直接用 63 个标记点。`prepare_pretraining_reference_input` 的 240×240 形变图通路要求五指齐全，这一版不能用 | 已定 |
-| 几何 | `sensor_xyz`：标记点参考中心（像素）× 0.056 mm/px（实测间距 32.1 px 对应 1.8 mm），z=0 平面，再配四键标定（`rotation`、`coordinate_origin`、`radius`、`offset_xyz`）。标定来自胶面几何和参考模板，不从当前读数拟合。GelSight 是平面胶，不要把局部贴片拉伸成整个指尖 | 点位已定，四键标定待定 |
-| 信号 | 每点 `[dx_mm, dy_mm, Z]`。dx、dy 是标记点相对参考帧的位移，x 向右、y 向下（图像坐标），反映剪切和扭转。Z 是标记点周围去掉标记点像素后的 `‖I−I0‖` 均值（灰度级），反映接触，构造上非负。送进编码器有两种接法，要用实验决定：只送 Z 走 `visuotactile`（`measurement="z"`，分布内但丢掉剪切），或三轴走 `magnetic`（`measurement="xyz"`，形态接近但违反"按传感原理选模态"）。三轴走 `visuotactile` 不考虑：该分支预训练时 XY 恒为 0 | 量已定，模态待定 |
-| 零点 | 参考帧 `I0`：数据集里是每条 episode 的第 0 帧（95 条首帧一致）；真机上是上电后无接触时采的一帧。坏角点的 Z 比噪声底线高 2 到 3 倍，给它单独减一个固定偏置，训练和真机用同一个值 | 参考帧已定，偏置值待定 |
-| 量程 | `scales_xyz`：dx、dy 先按 ±1 mm 对应 ±1；Z 没有物理单位，按接触帧的 p99 定（Cup_top_1216 上接触帧中位数约 14，接触带 25 到 30） | 待定 |
+| 几何 | `sensor_xyz` 用名义点阵：`u = (col − 4) × 1.8 mm`（沿原图 x），`v = (row − 3) × 1.8 mm`（沿原图 y），`z = 0`（平面胶，中心在中间那个标记点）。先把 v 取反（镜像），再用四键标定：`rotation = [[0,-1,0],[1,0,0],[0,0,1]]`（z 不动、面内转 90°，行列式 +1），`coordinate_origin = 0`、`offset_xyz = 0`（RoPE 是相对编码，平移不影响 latent），`radius` 按模态取：`visuotactile` 12.2 mm、`magnetic` 10.2 mm，使点间距等于 `visuotactile_096`（0.147）或 `magnetic_096`（0.177）的中位最近邻间距。结果：规范 x 范围 ±0.44 / ±0.53，y 范围 ±0.59 / ±0.71，落在参考指腹之内。不要把局部贴片拉伸成整个指尖 | 已定，`radius` 随模态 |
+| 信号 | 每点 `[dx_mm, dy_mm, Z]`；送进编码器时按朝向换成 `[X, Y, Z] = [dy_mm, dx_mm, Z]`（镜像取反和旋转合起来恰好抵消符号）。dx、dy 是标记点相对参考帧的位移，x 向右、y 向下（图像坐标），反映剪切和扭转。Z 是标记点周围去掉标记点像素后的 `‖I−I0‖` 均值（灰度级），反映接触，构造上非负。送进编码器有两种接法，要用实验决定：只送 Z 走 `visuotactile`（`measurement="z"`，分布内但丢掉剪切），或三轴走 `magnetic`（`measurement="xyz"`，形态接近但违反"按传感原理选模态"）。三轴走 `visuotactile` 不考虑：该分支预训练时 XY 恒为 0 | 量已定，模态待定 |
+| 零点 | 参考帧 `I0`：数据集里是每条 episode 的第 0 帧（95 条首帧一致）；真机上是上电后无接触时采的一帧。坏角点的 Z 比噪声底线高 2 到 3 倍，给它单独减一个固定偏置，训练和真机用同一个值。Sharpa 样本里无接触的点严格为 0、只有约 8% 的点非零，而我们的 Z 无接触时有约 2.7 的底噪，所以 Z 还要按点减基线并加死区，使无接触为 0 | 参考帧已定，偏置、基线和死区待定 |
+| 量程 | `scales_xyz`：dx、dy 先按 ±1 mm 对应 ±1；Z 没有物理单位，去基线后选 `s_z` 使接触点的 p99 落在 0.7 左右（Sharpa 样本的非零点中位数 0.34、p99 0.73）。Cup_top_1216 上接触帧 Z 中位数约 14，接触带 25 到 30 | XY 已定，Z 待定 |
 | 归一化 | 只在策略里调用 `prepare_sensor_input` 时发生一次：除以 `scales_xyz`，然后 Z 裁到 `[0,1]`、XY 裁到 `[-1,1]`。这一步不减零点，所以数据集和真机 payload 里存的都是"已去零点、未除量程"的物理量。监控裁剪比例 | 已定 |
 | 时间窗 | T 能被 `tubelet_size` 整除。先用 Tiny（tubelet 为 2），T=16。T 按 21 Hz 控制帧计数，约 0.76 s | 已定 |
 | 模型包 | `checkpoints/lingbot-touch-tiny/` 里成对的 `config.json` 和 `encoder.pt`，以及 `encoder.pt` 的 sha256 | 待下载 |
@@ -119,7 +122,7 @@ GelSight 必须按录制帧对齐采样：每个控制帧一份。原始录制�
 剩下的：
 
 1. 按第 3 节安装依赖、下载模型包。
-2. 确定手指槽、左手镜像、四键标定、量程和坏角点的 Z 偏置，写出 `configs/xtrainer/tactile.json`，不填假标定。
+2. 补齐 `configs/xtrainer/tactile.json` 里的 `null` 项：Z 的基线和死区、`s_z`、坏角点的 Z 偏置。手指槽、镜像、朝向和四键标定已经写进草稿。用一段拧瓶盖的数据核对朝向（标记点的旋转方向应与"左臂顺时针"一致）。不填假标定。
 3. 用 Cup_top_1216 的真实窗口 `[T, 63, 3]`，在本仓库环境里对两种接法各跑一次 `prepare_sensor_input(..., finger_names=[<槽名>], ...)` 和 `load_encoder(...).encode`：`visuotactile` 加 `measurement="z"`，以及 `magnetic` 加 `measurement="xyz"`。打印 `latent.shape`、`address.time_id.shape`、`address.finger_id.shape`。T、M、手指槽和有限值都要与契约一致。准备好的 `coverage_mask` 只有一个手指槽为 `True`，`finger_id` 只出现这一个槽号。记录裁剪比例。
 4. 用线性探针比较两种接法的 latent（接触/无接触、拧的进度），定下 `tactile_modality`。
 
@@ -250,6 +253,6 @@ X-Trainer 这一版的策略配置写明 7 维状态和动作、两路相机。�
 
 ## 7. 实现顺序
 
-任务 0 已经定下点阵、信号定义和参考帧，剩下的是手指槽、左右手镜像、四键标定、量程、坏角偏置、模型包和模态对比。代码可以从任务 1、2 同时开始，任务 3 依赖 2，任务 4、5 依赖 0 和 3，任务 6 依赖 5 的检查点字段，任务 7 跟着每一项写。
+任务 0 已经定下点阵、信号定义和参考帧，手指槽、镜像、朝向和四键标定也已写进 `tactile.json` 草稿，剩下的是 Z 的基线、死区和量程、坏角偏置、朝向的数据核对、模型包和模态对比。代码可以从任务 1、2 同时开始，任务 3 依赖 2，任务 4、5 依赖 0 和 3，任务 6 依赖 5 的检查点字段，任务 7 跟着每一项写。
 
 GelSight 的读取方式已由采集端确定（V4L2 摄像头，见第 5 节），不需要等 SDK。标记点编码是转换和真机共用的同一份代码；它在 42 Hz 下逐帧跟踪的版本，要在任务 4 之前写好并用可视化工具核对。

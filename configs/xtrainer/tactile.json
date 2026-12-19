@@ -1,0 +1,78 @@
+{
+  "schema": "xtrainer_gelsight_contract_v0_draft",
+  "status": "draft: fields set to null are not decided yet; do not train or deploy from this file",
+  "doc": ["doc/tactile_integration.md#4", "doc/gelsight_marker_encoding.md"],
+
+  "sensor": {
+    "model": "GelSight Mini",
+    "hand": "left",
+    "finger_slot": "index",
+    "finger_slot_note": "single sensor: every token has the same finger id, RoPE only sees differences, so the slot does not change the latent",
+    "image_size_wh": [320, 240],
+    "image_crop_border": 0.142857,
+    "image_axes": "x right, y down, viewed by the camera from inside the gel looking out"
+  },
+
+  "layout": {
+    "num_points": 63,
+    "grid_rows_cols": [7, 9],
+    "order": "row-major from the image top-left marker: index = row * 9 + col",
+    "coverage_mask": "all true",
+    "marker_pitch_mm": 1.8,
+    "marker_pitch_px": 32.1,
+    "mm_per_px": 0.05607,
+    "broken_corner_point": {"row": 0, "col": 0, "kept": true, "z_bias": null}
+  },
+
+  "orientation": {
+    "upright_view": "rotate the raw image 90 degrees counter-clockwise",
+    "upright_up": "+image x, towards the gripper tip (canonical +y)",
+    "upright_right": "+image y, the left arm's clockwise direction",
+    "canonical_axes_after_left_to_right_mirror": {
+      "x": "+image y",
+      "y": "+image x",
+      "z": "camera viewing direction, out of the gel towards the object"
+    },
+    "assumption": "the camera image is not software-flipped; check once with a cap-twisting episode"
+  },
+
+  "geometry": {
+    "geometry_space": "sensor_xyz",
+    "sensor_xyz_rule": "u = (col - 4) * 1.8 mm along image x, v = (row - 3) * 1.8 mm along image y, z = 0 (flat gel, nominal grid centred on the middle marker)",
+    "mirror_before_rotation": "negate v (image y); hand_convention becomes canonical_right",
+    "calibration": {
+      "rotation": [[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+      "coordinate_origin": [0.0, 0.0, 0.0],
+      "radius_mm": null,
+      "offset_xyz": [0.0, 0.0, 0.0]
+    },
+    "radius_mm_by_modality": {"visuotactile": 12.2, "magnetic": 10.2},
+    "radius_note": "matches the median nearest-neighbour spacing of visuotactile_096 (0.147) or magnetic_096 (0.177); origin/offset only translate, which RoPE ignores",
+    "result": "canonical x = v_img_mm / r, y = u_img_mm / r, z = 0"
+  },
+
+  "signal": {
+    "stored_channels": ["dx_mm", "dy_mm", "Z"],
+    "stored_meaning": "dx, dy: marker displacement from the reference frame along image x / y in mm; Z: mean ||I - I0|| around the marker in grey levels",
+    "mirror_before_rotation": "negate dy",
+    "canonical_channels": {"X": "+dy_mm", "Y": "+dx_mm", "Z": "Z"},
+    "reference_frame": "dataset: episode frame 0; robot: one no-contact frame after power-up",
+    "z_baseline_and_deadband": null,
+    "scales_xyz": [1.0, 1.0, null],
+    "scales_note": "XY: 1 mm -> 1. Z: choose so contact-point Z p99 maps near 0.7 (Sharpa active taxels: median 0.34, p99 0.73) after the baseline makes no-contact 0"
+  },
+
+  "encoder": {
+    "modality": null,
+    "modality_candidates": [
+      {"modality": "visuotactile", "measurement": "z", "radius_mm": 12.2},
+      {"modality": "magnetic", "measurement": "xyz", "radius_mm": 10.2}
+    ],
+    "window_frames": 16,
+    "tubelet_size": 2,
+    "control_hz": 21,
+    "control_hz_note": "pretraining visuotactile data is 30 Hz; revisit together with the 42 Hz recording question",
+    "bundle": "checkpoints/lingbot-touch-tiny",
+    "bundle_sha256": null
+  }
+}

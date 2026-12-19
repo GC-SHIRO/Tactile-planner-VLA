@@ -137,7 +137,11 @@ LingBot-Touch 的视觉触觉分支预训练时只见过标量 Z（XY 为 0）�
 - 先对比两种接法：只送 Z 走 `visuotactile`，以及送三轴走 `magnetic`。
 - 量程：dx、dy 可以按毫米定一个固定值（例如 ±1 mm 对应 ±1）；Z 只能按数据定（例如取接触帧的 p99）。
 
-点位的 `pos_xyz` 用 `centers × mm_per_px` 加四键标定得到，见计划第 4 节。
+对齐到 LingBot-Touch 的参数（LingBot-Touch 官方没有 GelSight 适配，这些是我们自己定的）见 `configs/xtrainer/tactile.json` 草稿和计划第 4 节。要点：
+
+- **朝向**：原始图像逆时针转 90° 为正视图，正视图的上指向夹爪尖端，右是左臂的顺时针方向。左手镜像加旋转后，规范 x = 原图 y、规范 y = 原图 x、z = 相机视线方向，信号 `[X, Y, Z] = [dy_mm, dx_mm, Z]`。
+- **点位**：用 1.8 mm 名义点阵，按模态取指尖半径 12.2 mm（`visuotactile`）或 10.2 mm（`magnetic`），使点间距与对应的 96 点参考布局一致。
+- **无关项**：手指槽和平移不影响 latent（RoPE 是相对编码，单指时手指编号之差恒为 0）。
 
 ## 6. 复现
 
