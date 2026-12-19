@@ -17,6 +17,13 @@ policy:
   use_visual_memory: false
   use_proprioceptive_memory: false
   empty_cameras: 0
+  # GelSight tactile tokens (frozen LingBot-Touch encoder + K readout queries). Enabling also
+  # requires tactile_bundle, tactile_bundle_sha256, tactile_bundle_config_sha256,
+  # tactile_latent_dim, tactile_tubelet_size, tactile_modality, tactile_measurement,
+  # tactile_pos_xyz, tactile_coverage_mask, tactile_scales_xyz, tactile_signal_rotation (optional:
+  # tactile_queries, tactile_window, tactile_finger). Values: configs/xtrainer/tactile.json; see
+  # doc/tactile_integration.md.
+  use_tactile: false
   push_to_hub: false
 output_dir: outputs/train/xtrainer_pi05
 job_name: xtrainer_pi05

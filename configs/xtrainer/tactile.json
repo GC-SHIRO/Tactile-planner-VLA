@@ -1,0 +1,100 @@
+{
+  "schema": "xtrainer_gelsight_contract_v0_draft",
+  "status": "draft: fields set to null are not decided yet; do not train or deploy from this file",
+  "doc": ["doc/tactile_integration.md#4", "doc/gelsight_marker_encoding.md"],
+
+  "sensor": {
+    "model": "GelSight Mini",
+    "hand": "left",
+    "finger_slot": "index",
+    "finger_slot_note": "single sensor: every token has the same finger id, RoPE only sees differences, so the slot does not change the latent",
+    "image_size_wh": [320, 240],
+    "image_crop_border": 0.142857,
+    "image_axes": "x right, y down, viewed by the camera from inside the gel looking out; the image is not mirrored (no flip in the collector, confirmed by the broken corner)",
+    "frame_rate": "about 18.8 Hz of distinct images; at the 21 Hz control rate 15.1% of GelSight frames repeat the previous one (Cup_top_1216_phases_21hz: 57419 distinct of 67650)"
+  },
+
+  "layout": {
+    "num_points": 63,
+    "grid_rows_cols": [7, 9],
+    "order": "row-major from the image top-left marker: index = row * 9 + col",
+    "coverage_mask": "all true",
+    "marker_pitch_mm": 1.8,
+    "marker_pitch_px": 32.1,
+    "mm_per_px": 0.05607,
+    "broken_corner_point": {
+      "row": 0, "col": 0, "kept": true,
+      "z_bias": 2.32,
+      "z_bias_note": "no-contact Z of the corner is 4.74 vs the global 2.43 (raw JPEG); it is also noisier and drifts about +0.95 within an episode, hence its own deadband (signal.z_baseline_and_deadband.corner_deadband)"
+    }
+  },
+
+  "orientation": {
+    "upright_view": "rotate the raw image 90 degrees clockwise",
+    "upright_up": "-image x, towards the gripper tip (canonical +y)",
+    "upright_right": "-image y, clockwise seen from above (from the flange towards the cup)",
+    "canonical_axes": {
+      "x": "+image y = y cross z, counter-clockwise seen from above",
+      "y": "-image x, towards the gripper tip",
+      "z": "camera viewing direction, out of the gel towards the object"
+    },
+    "evidence": [
+      "broken corner (image top-left, small x and small y) sits at the lower right of the gel when facing the gel with the tip pointing down: small x = tip side, small y = clockwise side",
+      "while tightening (joint 6 increasing in all 841 grasps) the markers shift to +image y; the gel surface is pushed against the finger's motion, so +image y is counter-clockwise seen from above",
+      "the image axes then form a right-handed frame with the viewing direction, so no mirror is needed"
+    ]
+  },
+
+  "geometry": {
+    "geometry_space": "sensor_xyz",
+    "sensor_xyz_rule": "u = (col - 4) * 1.8 mm along image x, v = (row - 3) * 1.8 mm along image y, z = 0 (flat gel, nominal grid centred on the middle marker)",
+    "mirror": "none: the image frame is already right-handed, so hand_convention is canonical_right without mirroring",
+    "calibration": {
+      "rotation": [[0, 1, 0], [-1, 0, 0], [0, 0, 1]],
+      "coordinate_origin": [0.0, 0.0, 0.0],
+      "radius_mm": null,
+      "offset_xyz": [0.0, 0.0, 0.0]
+    },
+    "radius_mm_by_modality": {"visuotactile": 12.2, "magnetic": 10.2},
+    "radius_note": "matches the median nearest-neighbour spacing of visuotactile_096 (0.147) or magnetic_096 (0.177); origin/offset only translate, which RoPE ignores",
+    "result": "canonical x = v_img_mm / r, y = -u_img_mm / r, z = 0"
+  },
+
+  "signal": {
+    "stored_channels": ["dx_mm", "dy_mm", "Z"],
+    "stored_meaning": "dx, dy: marker displacement from the reference frame along image x / y in mm; Z: mean ||I - I0|| around the marker in grey levels",
+    "mirror": "none",
+    "canonical_channels": {"X": "+dy_mm", "Y": "-dx_mm", "Z": "Z"},
+    "tracking_note": "a slip can move markers more than half a pitch (0.9 mm) between two GelSight images; nearest-marker tracking then locks onto the neighbour. The last tightening stroke of most episodes slips, so its dx, dy are not reliable yet",
+    "reference_frame": "a single raw frame, never an average (an 8-frame average lowers the no-contact baseline from 2.4 to 1.95). Dataset: frame 0 of each episode. Robot: one no-contact frame with the gripper open at the start of every episode, after the sensor has warmed up",
+    "reference_check": "the image drifts while the sensor warms up (red channel falls by about 6.3 grey levels over the first 25 minutes), so a reference taken once at power-up leaves every point about 4.5 above baseline. At a known no-contact moment the 62-point median Z should be about 2.4; take a new reference if it is above 3",
+    "z_baseline_and_deadband": {
+      "source": "raw JPEGs of collect_data (camera MJPG, crop 1/7, resize 320x240, JPEG q95), the same images the conversion uses; the robot applies the same crop/resize and, for exact parity, a JPEG q95 encode/decode",
+      "rule": "soft threshold per point i: Z' = max(Z - baseline - z_bias*[i == 0] - deadband_i, 0), deadband_i = corner_deadband for i == 0, deadband otherwise",
+      "baseline": 2.43,
+      "deadband": 1.5,
+      "corner_deadband": 3.0,
+      "measured": "Cup_top_1216_phases_21hz, all 94 episodes, tools/gelsight_visualize/z_stats.py --source raw. No-contact frames (phase 2/3, gripper > 0.9, 10 frames away from any phase change, t > 0): 14,687; contact frames (phase 0/1, gripper < 0.5, same margin): 13,555. Baseline = pooled median of the 62 non-corner points. After the rule: non-corner no-contact non-zero 0.03%, contact active 85.9%, active median 11.3, active p99 25.2",
+      "video_alternative": "computed from the dataset h264 video instead, the values are baseline 3.01, corner bias 2.12, s_z 34 (one more lossy step raises the noise floor by about 0.6); do not mix the two sources",
+      "per_point_option": "per-point baselines range 1.86 to 2.98 and are stable across episodes, but stay inside the deadband; a per-point vector would add only about 2.5 points of contact active fraction"
+    },
+    "scales_xyz": [1.0, 1.0, 36.0],
+    "scales_note": "XY: 1 mm -> 1. Z: s_z = contact active p99 / 0.7 = 25.2 / 0.7 = 36.0. After scaling, all non-zero points have median 0.306 and p99 0.758 (Sharpa: 0.343, 0.729); 0.05% of point-frames clip, almost all in slip spikes at the end of a stroke or at the final release",
+    "density_note": "after the rule 45% of all point-frames are non-zero against about 8% in the Sharpa samples: the gripper is closed in 53% of frames and the lid covers most of the gel. This is a real density shift for the pretrained encoder, not a calibration error; do not raise the deadband to hide it",
+    "lag_note": "Z reacts a median of 4 (release) and 5 (grasp) frames after the phase change, at most 9 frames (0.43 s)"
+  },
+
+  "encoder": {
+    "modality": null,
+    "modality_candidates": [
+      {"modality": "visuotactile", "measurement": "z", "radius_mm": 12.2},
+      {"modality": "magnetic", "measurement": "xyz", "radius_mm": 10.2}
+    ],
+    "window_frames": 16,
+    "tubelet_size": 2,
+    "control_hz": 21,
+    "control_hz_note": "pretraining visuotactile data is 30 Hz and uniform; here GelSight gives about 18.8 Hz of distinct images and 15.1% repeated frames at 21 Hz, so some tubelets hold two identical frames. Repeats are kept because the robot sees the same pattern. Revisit with the frame-rate question",
+    "bundle": "checkpoints/lingbot-touch-tiny",
+    "bundle_sha256": null
+  }
+}
