@@ -14,8 +14,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import math
+import numbers
+import re
 from dataclasses import dataclass, field
 
+import numpy as np
 import torch
 
 from lerobot.configs import FeatureType, NormalizationMode, PolicyFeature, PreTrainedConfig
@@ -25,6 +29,48 @@ from lerobot.utils.constants import ACTION, OBS_IMAGES, OBS_STATE
 from ..rtc.configuration_rtc import RTCConfig
 
 DEFAULT_IMAGE_SIZE = 224
+
+# Dataset/batch key of the per-frame GelSight marker signal, shape (M, 3) = [dx_mm, dy_mm, Z].
+# `dataset_to_policy_features` types `observation.environment_state` as ENV and the other
+# non-image `observation.*` keys (this one included) as STATE, so the feature reaches the policy
+# config as a STATE feature.
+TACTILE_GELSIGHT_KEY = "observation.tactile.gelsight"
+# Canonical finger slots of LingBot-Touch (`data_interfaces.interfaces.FINGER_ORDER`). Copied
+# here on purpose: this module must stay importable without LingBot-Touch installed.
+TACTILE_FINGERS = ("thumb", "index", "middle", "ring", "pinky")
+# (tactile_modality, tactile_measurement) pairs accepted when `use_tactile` is on. Only Z on the
+# visuotactile branch, or all three axes on the magnetic branch. Three axes on visuotactile is
+# excluded: that branch was pretrained with XY always 0, so shear would be out of distribution.
+TACTILE_MODALITY_MEASUREMENTS = (("visuotactile", "z"), ("magnetic", "xyz"))
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+# Tolerance for the rotation checks (orthonormality, det, Z row/column); tactile.py uses the same.
+ROTATION_ATOL = 1e-6
+
+
+def _is_finite_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _to_builtin(value):
+    """Recursively turn numpy scalars inside lists/tuples into Python bool/float.
+
+    Task 5 may build positions with numpy; draccus would keep np.float32 in config.json's dict and
+    the JSON save would fail, so they are converted before validation. Other types pass through
+    unchanged and are judged by the validators.
+    """
+    if isinstance(value, (list, tuple)):
+        return [_to_builtin(v) for v in value]
+    if isinstance(value, np.bool_):
+        return bool(value)
+    if isinstance(value, numbers.Real) and type(value) not in (bool, int, float):
+        return float(value)  # numpy real scalars (np.float32, np.float64, np.int64, ...)
+    return value
+
+
+def _bad_value(values) -> str:
+    """Describe the first non-finite-number entry of `values` (repr and type), for error messages."""
+    bad = next((v for v in values if not _is_finite_number(v)), None)
+    return "" if bad is None else f" (offending value {bad!r} of type {type(bad).__name__})"
 
 
 @PreTrainedConfig.register_subclass("pi05")
@@ -52,6 +98,49 @@ class PI05Config(PreTrainedConfig):
     memory_frames: int = 6
     memory_stride: int = 30
     memory_temporal_attention_every: int = 4
+
+    # Tactile input (doc/tactile_integration.md, contract draft configs/xtrainer/tactile.json).
+    # One GelSight sensor gives an (M, 3) marker signal per frame under TACTILE_GELSIGHT_KEY.
+    # A frozen LingBot-Touch encoder, held outside the policy's nn.Module tree (never a
+    # registered submodule, so it is neither optimized nor saved in model.safetensors), encodes
+    # the last `tactile_window` frames; `tactile_queries` learnable queries cross-attend to its
+    # latent and become K prefix tokens placed after the image tokens and before the language
+    # tokens. `use_tactile=False` (default) loads nothing and requires no GelSight feature.
+    #
+    # This version of X-Trainer uses the 7-dim left-arm state/action and two cameras
+    # (observation.images.top, observation.images.left_wrist). That camera/dimension contract
+    # is enforced by scripts/xtrainer/train_pi05.py, not here: PI05Config stays generic.
+    use_tactile: bool = False
+    # LingBot-Touch bundle directory (config.json + encoder.pt). Deploy may point it elsewhere,
+    # but whoever loads the encoder must verify the bundle against the pins below
+    # (tactile.load_tactile_encoder does).
+    tactile_bundle: str | None = None
+    # The whole bundle is pinned, not just the weights. The policy checkpoint's readout shapes must
+    # be reproducible from this config alone: from_pretrained / LoRA base loading must not need to
+    # open the bundle to build modules. The loader checks the bundle against these values.
+    tactile_bundle_sha256: str | None = None  # 64 lowercase hex chars: sha256 of encoder.pt
+    tactile_bundle_config_sha256: str | None = None  # 64 lowercase hex chars: sha256 of config.json
+    # Encoder target_dim = embed_dim * len(output_layers); sizes the readout keys/values.
+    tactile_latent_dim: int | None = None
+    # Encoder tubelet size; tactile_window // tactile_tubelet_size sizes the readout time embedding.
+    tactile_tubelet_size: int | None = None
+    tactile_modality: str | None = None  # "visuotactile" or "magnetic"
+    # "z": feed only the Z channel of the stored [dx, dy, Z]; "xyz": feed all three channels.
+    tactile_measurement: str | None = None
+    tactile_queries: int = 8  # K readout tokens added to the prefix
+    # T frames at the control rate (21 Hz on X-Trainer); must be a multiple of tactile_tubelet_size.
+    tactile_window: int = 16
+    tactile_finger: str = "index"  # LingBot-Touch finger slot of the single sensor
+    # tactile_pos_xyz and tactile_signal_rotation must come from the same calibration in
+    # tactile.json: positions = rotation applied to the sensor marker grid, divided by the modality
+    # radius. The config cannot verify this on its own.
+    tactile_pos_xyz: list[list[float]] | None = None  # M x 3 canonical marker positions
+    tactile_coverage_mask: list[bool] | None = None  # length M
+    tactile_scales_xyz: list[float] | None = None  # 3 positive divisors used by prepare_sensor_input
+    # 3x3 rotation from the stored sensor axes [dx, dy, Z] to canonical [X, Y, Z]: the same rotation
+    # that produced tactile_pos_xyz (tactile.json geometry.calibration.rotation). It only rotates
+    # the XY plane, so Z (contact, clipped to [0, 1] by LingBot-Touch) stays the third channel.
+    tactile_signal_rotation: list[list[float]] | None = None
 
     # Shorter state and action vectors will be padded to these dimensions
     max_state_dim: int = 32
@@ -151,6 +240,127 @@ class PI05Config(PreTrainedConfig):
         if self.memory_temporal_attention_every < 1:
             raise ValueError("memory_temporal_attention_every must be at least 1")
 
+        # Always converted (even with use_tactile off) so the config stays JSON-serializable.
+        for name in ("tactile_pos_xyz", "tactile_coverage_mask", "tactile_scales_xyz", "tactile_signal_rotation"):
+            if isinstance(getattr(self, name), (list, tuple)):
+                setattr(self, name, _to_builtin(getattr(self, name)))
+        if self.use_tactile:
+            self._validate_tactile()
+
+    def _validate_tactile(self) -> None:
+        """Check the tactile fields. Called only when `use_tactile` is True."""
+        required = (
+            "tactile_bundle",
+            "tactile_bundle_sha256",
+            "tactile_bundle_config_sha256",
+            "tactile_latent_dim",
+            "tactile_tubelet_size",
+            "tactile_modality",
+            "tactile_measurement",
+            "tactile_pos_xyz",
+            "tactile_coverage_mask",
+            "tactile_scales_xyz",
+            "tactile_signal_rotation",
+        )
+        missing = [name for name in required if getattr(self, name) is None]
+        if missing:
+            raise ValueError(f"use_tactile=True requires these fields to be set: {', '.join(missing)}")
+
+        if not isinstance(self.tactile_bundle, str) or not self.tactile_bundle.strip():
+            raise ValueError(f"tactile_bundle must be a non-empty path, got {self.tactile_bundle!r}")
+        for name, file in (("tactile_bundle_sha256", "encoder.pt"), ("tactile_bundle_config_sha256", "config.json")):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not _SHA256_HEX.fullmatch(value):
+                raise ValueError(
+                    f"{name} must be the sha256 of the bundle's {file} as 64 lowercase hex characters, "
+                    f"got {value!r} of type {type(value).__name__}"
+                )
+
+        pair = (self.tactile_modality, self.tactile_measurement)
+        if pair not in TACTILE_MODALITY_MEASUREMENTS:
+            raise ValueError(
+                f"(tactile_modality, tactile_measurement) must be one of {TACTILE_MODALITY_MEASUREMENTS}, "
+                f"got {pair}. Three axes on 'visuotactile' are not allowed: that branch was pretrained "
+                "with XY = 0."
+            )
+
+        for name in ("tactile_latent_dim", "tactile_tubelet_size", "tactile_queries", "tactile_window"):
+            value = getattr(self, name)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                raise ValueError(f"{name} must be an integer >= 1, got {value!r} of type {type(value).__name__}")
+        # Divisibility also implies tactile_window >= tactile_tubelet_size.
+        if self.tactile_window % self.tactile_tubelet_size:
+            raise ValueError(
+                f"tactile_window ({self.tactile_window}) must be a multiple of tactile_tubelet_size "
+                f"({self.tactile_tubelet_size})"
+            )
+
+        if self.tactile_finger not in TACTILE_FINGERS:
+            raise ValueError(f"tactile_finger must be one of {TACTILE_FINGERS}, got {self.tactile_finger!r}")
+
+        positions = self.tactile_pos_xyz
+        if not isinstance(positions, (list, tuple)) or not positions:
+            raise ValueError("tactile_pos_xyz must be a non-empty list of [x, y, z] points")
+        for index, point in enumerate(positions):
+            if (
+                not isinstance(point, (list, tuple))
+                or len(point) != 3
+                or not all(_is_finite_number(value) for value in point)
+            ):
+                detail = _bad_value(point) if isinstance(point, (list, tuple)) else f" of type {type(point).__name__}"
+                raise ValueError(
+                    f"tactile_pos_xyz[{index}] must be a list of 3 finite numbers, got {point!r}{detail}"
+                )
+        num_points = len(positions)
+
+        mask = self.tactile_coverage_mask
+        if not isinstance(mask, (list, tuple)) or len(mask) != num_points:
+            raise ValueError(
+                f"tactile_coverage_mask must be a list of {num_points} booleans (one per point in "
+                f"tactile_pos_xyz), got {mask!r}"
+            )
+        bad = next((value for value in mask if not isinstance(value, bool)), None)
+        if bad is not None:
+            raise ValueError(
+                f"tactile_coverage_mask must contain only booleans, got {bad!r} of type {type(bad).__name__}"
+            )
+        if not any(mask):
+            raise ValueError("tactile_coverage_mask must mark at least one point as covered")
+
+        scales = self.tactile_scales_xyz
+        if (
+            not isinstance(scales, (list, tuple))
+            or len(scales) != 3
+            or not all(_is_finite_number(value) and value > 0 for value in scales)
+        ):
+            detail = _bad_value(scales) if isinstance(scales, (list, tuple)) else ""
+            raise ValueError(f"tactile_scales_xyz must be 3 finite numbers > 0, got {scales!r}{detail}")
+
+        rotation = self.tactile_signal_rotation
+        if (
+            not isinstance(rotation, (list, tuple))
+            or len(rotation) != 3
+            or not all(isinstance(row, (list, tuple)) and len(row) == 3 for row in rotation)
+            or not all(_is_finite_number(value) for row in rotation for value in row)
+        ):
+            rows_ok = isinstance(rotation, (list, tuple)) and all(isinstance(row, (list, tuple)) for row in rotation)
+            detail = _bad_value([v for row in rotation for v in row]) if rows_ok else ""
+            raise ValueError(f"tactile_signal_rotation must be a 3x3 list of finite numbers, got {rotation!r}{detail}")
+        orthonormal = all(
+            abs(sum(rotation[i][k] * rotation[j][k] for k in range(3)) - (i == j)) <= ROTATION_ATOL
+            for i in range(3)
+            for j in range(3)
+        )
+        (a, b, c), (d, e, f), (g, h, i) = rotation
+        determinant = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+        if not orthonormal or abs(determinant - 1.0) > ROTATION_ATOL:
+            raise ValueError(f"tactile_signal_rotation must be a proper rotation (orthonormal, det +1), got {rotation!r}")
+        if any(abs(value - expected) > ROTATION_ATOL for value, expected in zip((c, f, g, h, i), (0, 0, 0, 0, 1))):
+            raise ValueError(
+                "tactile_signal_rotation must keep Z as the third channel (third row and column [0, 0, 1]), "
+                f"got {rotation!r}"
+            )
+
     def validate_features(self) -> None:
         """Validate and set up input/output features."""
         if self.input_features is None or self.output_features is None:
@@ -179,6 +389,23 @@ class PI05Config(PreTrainedConfig):
                 shape=(self.max_action_dim,),  # Padded to max_action_dim
             )
             self.output_features[ACTION] = action_feature
+
+        if self.use_tactile:
+            # Re-check in case the fields were changed after construction (e.g. a deploy override).
+            self._validate_tactile()
+            # Typed STATE by `dataset_to_policy_features`; only the key and shape are checked here.
+            tactile_feature = self.input_features.get(TACTILE_GELSIGHT_KEY)
+            if tactile_feature is None:
+                raise ValueError(
+                    f"use_tactile=True requires the input feature '{TACTILE_GELSIGHT_KEY}'; "
+                    f"available input features: {sorted(self.input_features)}"
+                )
+            expected_shape = (len(self.tactile_pos_xyz), 3)
+            if tuple(tactile_feature.shape) != expected_shape:
+                raise ValueError(
+                    f"'{TACTILE_GELSIGHT_KEY}' must have shape {expected_shape} (len(tactile_pos_xyz), 3), "
+                    f"got {tuple(tactile_feature.shape)}"
+                )
 
     def get_optimizer_preset(self) -> AdamWConfig:
         return AdamWConfig(
@@ -214,6 +441,13 @@ class PI05Config(PreTrainedConfig):
             return None
         horizon = (self.memory_frames - 1) * self.memory_stride
         return list(range(-horizon, 1, self.memory_stride))
+
+    @property
+    def tactile_observation_delta_indices(self) -> list[int] | None:
+        """Frame offsets of the tactile window: the last `tactile_window` frames ending at 0."""
+        if not self.use_tactile:
+            return None
+        return list(range(-(self.tactile_window - 1), 1))
 
     @property
     def action_delta_indices(self) -> list:
