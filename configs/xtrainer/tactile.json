@@ -1,6 +1,6 @@
 {
   "schema": "xtrainer_gelsight_contract_v0_draft",
-  "status": "draft: fields set to null are not decided yet; do not train or deploy from this file",
+  "status": "all fields decided from Cup_top_1216_phases_21hz (2026-12-19); usable for training. Still open: dx/dy at the slip at the end of a stroke are unreliable (see signal.tracking_note), and the robot-side noise floor must be checked against z_baseline_and_deadband before deployment",
   "doc": ["doc/tactile_integration.md#4", "doc/gelsight_marker_encoding.md"],
 
   "sensor": {
@@ -52,7 +52,7 @@
     "calibration": {
       "rotation": [[0, 1, 0], [-1, 0, 0], [0, 0, 1]],
       "coordinate_origin": [0.0, 0.0, 0.0],
-      "radius_mm": null,
+      "radius_mm": 10.2,
       "offset_xyz": [0.0, 0.0, 0.0]
     },
     "radius_mm_by_modality": {"visuotactile": 12.2, "magnetic": 10.2},
@@ -85,7 +85,9 @@
   },
 
   "encoder": {
-    "modality": null,
+    "modality": "magnetic",
+    "measurement": "xyz",
+    "modality_decision": "tools/gelsight_visualize/modality_probe.py on all 94 episodes of Cup_top_1216_phases_21hz (66,240 windows of 16 frames, raw-JPEG signal with this contract, linear probes on the mean-pooled latent, 5-fold cross-validation grouped by episode). magnetic+xyz is best on every task that is not trivial: stroke end (phase 1 vs 0, gripper closed) AUC 0.960 vs 0.946 for visuotactile+z and 0.954 for the raw-signal baseline; 4-way phase balanced accuracy 0.866 vs 0.849 / 0.853; joint-6 speed over the next 3 frames R^2 0.759 vs 0.665 / 0.639. Contact vs no contact is 0.9997 for every input. The margins on stroke end and phase are small and come from one fold split, with L2 chosen on the out-of-fold score for every input alike; the twist margin is large. visuotactile drops the shear, which carries the twist. Repeated encodes are bit-identical; batch size changes the latent by at most 4e-6",
     "modality_candidates": [
       {"modality": "visuotactile", "measurement": "z", "radius_mm": 12.2},
       {"modality": "magnetic", "measurement": "xyz", "radius_mm": 10.2}
@@ -95,6 +97,9 @@
     "control_hz": 21,
     "control_hz_note": "pretraining visuotactile data is 30 Hz and uniform; here GelSight gives about 18.8 Hz of distinct images and 15.1% repeated frames at 21 Hz, so some tubelets hold two identical frames. Repeats are kept because the robot sees the same pattern. Revisit with the frame-rate question",
     "bundle": "checkpoints/lingbot-touch-tiny",
-    "bundle_sha256": null
+    "bundle_sha256": "ddb8b435963348fff5b8a83bb48f995978dc8841d82f87be007c775bf5a88055",
+    "bundle_config_sha256": "233a1ed8ba7b9654d41586f5bdb34b13aa869032a921a8c8916caac217e9bc57",
+    "latent_dim": 768,
+    "bundle_source": "huggingface robbyant/lingbot-touch-tiny, revision f23969ccd4b6bba2163e69cc05a577455a075fe9; encoder.pt sha256 equals the Hub LFS sha256 and config.json equals the Hub git blob 8e01e490. Architecture: embed_dim 192, depth 12, num_heads 3, output_layers [2, 5, 8, 11] (latent_dim = 192 x 4), tubelet_size 2, 5.46 M parameters"
   }
 }
