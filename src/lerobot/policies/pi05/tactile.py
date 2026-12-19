@@ -101,6 +101,14 @@ class TactileReadout(nn.Module):
     def dtype(self) -> torch.dtype:
         return self.queries.dtype
 
+    # Value checks (finite latent, time_id range) read tensor data, i.e. a host sync and a graph break
+    # under torch.compile. Callers that already validated the encoder output (PI05Policy does, once
+    # per batch, outside gradient checkpointing) set ``check_values = False``.
+    check_values: bool = True
+
+    def _check_values(self) -> bool:
+        return self.check_values and not torch.compiler.is_compiling()
+
     def _canonical_time_id(self, time_id: Tensor, batch: int, tokens: int) -> Tensor:
         if not isinstance(time_id, Tensor) or time_id.dtype != torch.long:
             raise ValueError("time_id must be a torch.long tensor")
@@ -109,7 +117,7 @@ class TactileReadout(nn.Module):
             time_id = time_id.unsqueeze(0)
         if time_id.ndim != 2 or time_id.shape[0] not in (1, batch) or time_id.shape[1] != tokens:
             raise ValueError(f"time_id must have shape [N] or [B,N] with B={batch}, N={tokens}; got {tuple(time_id.shape)}")
-        if tokens and not bool(((time_id >= 0) & (time_id < self.num_time_ids)).all()):
+        if self._check_values() and tokens and not bool(((time_id >= 0) & (time_id < self.num_time_ids)).all()):
             raise ValueError(
                 f"time_id values must lie in [0, {self.num_time_ids}); got [{int(time_id.min())}, {int(time_id.max())}]"
             )
@@ -124,7 +132,7 @@ class TactileReadout(nn.Module):
             raise ValueError(f"latent channel dim {channels} != readout latent_dim {self.latent_dim}")
         if batch < 1 or tokens < 1:
             raise ValueError(f"latent must have B >= 1 and N >= 1, got {tuple(latent.shape)}")
-        if not bool(torch.isfinite(latent).all()):
+        if self._check_values() and not bool(torch.isfinite(latent).all()):
             raise ValueError("latent contains non-finite values")
         time_id = self._canonical_time_id(time_id, batch, tokens)
 
@@ -351,7 +359,9 @@ def build_tactile_input(
 def encode_tactile(encoder: nn.Module, tactile_input: Any):
     """Move ``tactile_input`` to the encoder's device and encode it without autograd; returns ``EncoderOutput``."""
     device = next(encoder.parameters()).device
-    with torch.no_grad():
+    # Always fp32: training may run under bf16 autocast (accelerate) while deployment does not, and the
+    # frozen features must be the same in both.
+    with torch.no_grad(), torch.autocast(device_type=device.type, enabled=False):
         return tactile_input.to(device).encode(encoder)
 
 

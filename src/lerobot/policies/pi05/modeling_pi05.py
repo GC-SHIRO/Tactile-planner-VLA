@@ -74,7 +74,7 @@ from ..common.vla_utils import (
 )
 from ..pretrained import PreTrainedPolicy, RTCActionSelectKwargs, T
 from ..rtc.modeling_rtc import RTCProcessor
-from .configuration_pi05 import DEFAULT_IMAGE_SIZE, PI05Config
+from .configuration_pi05 import DEFAULT_IMAGE_SIZE, TACTILE_GELSIGHT_KEY, PI05Config
 from .memory import encode_video_with_mem, sample_observation_history
 
 
@@ -678,6 +678,21 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
             if config.use_proprioceptive_memory
             else None
         )
+        # GelSight readout (plan task 3): K queries over the frozen LingBot-Touch latent, inserted
+        # into the prefix after the images. Its shapes come from the policy config alone, so a
+        # checkpoint rebuilds it without opening the encoder bundle. The encoder itself lives on
+        # PI05Policy, outside this module tree.
+        self.tactile_readout = None
+        if config.use_tactile:
+            from .tactile import TactileReadout, num_time_ids
+
+            self.tactile_readout = TactileReadout(
+                latent_dim=config.tactile_latent_dim,
+                width=paligemma_config.width,
+                num_time_ids=num_time_ids(config.tactile_window, config.tactile_tubelet_size),
+                num_queries=config.tactile_queries,
+            )
+            self.tactile_readout.check_values = False  # PI05Policy._encode_tactile validates once per batch
 
         # Initialize gradient checkpointing flag
         self.gradient_checkpointing_enabled = False
@@ -777,9 +792,22 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
         return list(torch.chunk(batched, len(images), dim=0))
 
     def embed_prefix(
-        self, images, img_masks, tokens, masks, states=None, state_masks=None
+        self,
+        images,
+        img_masks,
+        tokens,
+        masks,
+        states=None,
+        state_masks=None,
+        tactile_latent=None,
+        tactile_time_id=None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Embed images, optional MEM state history, and language tokens."""
+        """Embed images, optional tactile tokens, optional MEM state history, and language tokens.
+
+        Prefix order: images, ``tactile_queries`` GelSight tokens (when ``use_tactile``), MEM state
+        history, language. Tactile tokens use ``att_mask`` 0, i.e. full attention within the prefix.
+        ``tactile_latent`` [B,N,C] and ``tactile_time_id`` [N] are the frozen encoder's output.
+        """
         embs = []
         pad_masks = []
         att_masks = []
@@ -792,6 +820,19 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
             current_img_mask = img_mask[:, -1] if img_mask.ndim == 2 else img_mask
             pad_masks.append(current_img_mask[:, None].expand(bsize, num_img_embs))
             att_masks += [0] * num_img_embs
+
+        tactile_readout = getattr(self, "tactile_readout", None)
+        if tactile_readout is not None:
+            if tactile_latent is None or tactile_time_id is None:
+                raise ValueError("use_tactile=True requires tactile_latent and tactile_time_id")
+            tactile_embs = self._apply_checkpoint(tactile_readout, tactile_latent, tactile_time_id)
+            embs.append(tactile_embs)
+            pad_masks.append(
+                torch.ones(tactile_embs.shape[:2], dtype=torch.bool, device=tactile_embs.device)
+            )
+            att_masks += [0] * tactile_embs.shape[1]
+        elif tactile_latent is not None or tactile_time_id is not None:
+            raise ValueError("tactile inputs were given but the model was built with use_tactile=False")
 
         proprio_history_proj = getattr(self, "proprio_history_proj", None)
         if proprio_history_proj is not None:
@@ -881,6 +922,8 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
         prefix_mask: Tensor | None = None,
         states=None,
         state_masks=None,
+        tactile_latent=None,
+        tactile_time_id=None,
     ) -> Tensor:
         """Do a full training forward pass and compute the loss."""
         x_t, u_t, model_time = make_flow_matching_inputs(
@@ -888,7 +931,7 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
         )
 
         prefix_embs, prefix_pad_masks, prefix_att_masks = self.embed_prefix(
-            images, img_masks, tokens, masks, states, state_masks
+            images, img_masks, tokens, masks, states, state_masks, tactile_latent, tactile_time_id
         )
         suffix_embs, suffix_pad_masks, suffix_att_masks, adarms_cond = self.embed_suffix(x_t, model_time)
 
@@ -943,6 +986,8 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
         state_masks=None,
         noise=None,
         num_steps=None,
+        tactile_latent=None,
+        tactile_time_id=None,
         **kwargs: Unpack[RTCActionSelectKwargs],
     ) -> Tensor:
         """Do a full inference forward and compute the action."""
@@ -962,7 +1007,7 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
             noise = self.sample_noise(actions_shape, device)
 
         prefix_embs, prefix_pad_masks, prefix_att_masks = self.embed_prefix(
-            images, img_masks, tokens, masks, states, state_masks
+            images, img_masks, tokens, masks, states, state_masks, tactile_latent, tactile_time_id
         )
         prefix_att_2d_masks = make_att_2d_masks(prefix_pad_masks, prefix_att_masks)
         prefix_position_ids = torch.cumsum(prefix_pad_masks, dim=1) - 1
@@ -1246,6 +1291,13 @@ class PI05Policy(PreTrainedPolicy):
                 "model.proprio_history_proj.bias",
             ):
                 state_dict.setdefault(key, current[key])
+        # The GelSight readout is new relative to lerobot/pi05_base (and absent from a LoRA base):
+        # keep its fresh initialization on first load, load learned values from tactile checkpoints.
+        if getattr(self.config, "use_tactile", False):
+            current = self.state_dict()
+            for key, value in current.items():
+                if key.startswith("model.tactile_readout."):
+                    state_dict.setdefault(key, value)
         return state_dict
 
     def _fix_pytorch_state_dict_keys(
@@ -1483,6 +1535,89 @@ class PI05Policy(PreTrainedPolicy):
         self._memory_steps_seen += 1
         return result
 
+    @property
+    def tactile_encoder(self):
+        """The frozen LingBot-Touch encoder, loaded and sha256-checked on first use.
+
+        It is deliberately not a registered submodule (``object.__setattr__`` on a plain attribute
+        name): it never appears in ``state_dict`` / ``parameters()``, so the optimizer cannot touch
+        it and checkpoints do not contain ``encoder.pt``. ``policy.to(device)`` does not move it;
+        :meth:`_encode_tactile` moves it to the batch's device.
+        """
+        if not self.config.use_tactile:
+            raise RuntimeError("tactile_encoder is only available with use_tactile=True")
+        encoder = self.__dict__.get("_tactile_encoder")
+        if encoder is None:
+            from .tactile import load_tactile_encoder
+
+            encoder = load_tactile_encoder(
+                self.config.tactile_bundle,
+                expected_sha256=self.config.tactile_bundle_sha256,
+                expected_config_sha256=self.config.tactile_bundle_config_sha256,
+                device=next(self.parameters()).device,
+                window=self.config.tactile_window,
+                expected_latent_dim=self.config.tactile_latent_dim,
+                expected_tubelet_size=self.config.tactile_tubelet_size,
+            )
+            object.__setattr__(self, "_tactile_encoder", encoder)
+        return encoder
+
+    def _encode_tactile(self, batch: dict[str, Tensor], *, inference: bool) -> tuple[Tensor | None, Tensor | None]:
+        """GelSight window -> frozen encoder latent ``[B,N,C]`` and ``time_id`` ``[N]``, or ``(None, None)``.
+
+        Training batches carry ``[B,T,M,3]`` from the dataloader window
+        (``tactile_observation_delta_indices``, oldest -> newest). At inference a single window
+        ``[T,M,3]`` gets its batch dimension here. Values are the stored physical units
+        ``[dx_mm, dy_mm, Z]`` (zeroed, not normalized); scaling happens once in LingBot's
+        ``prepare_sensor_input``.
+        """
+        if not self.config.use_tactile:
+            return None, None
+        if TACTILE_GELSIGHT_KEY not in batch:
+            raise ValueError(f"use_tactile=True requires '{TACTILE_GELSIGHT_KEY}' in the batch")
+        signal = batch[TACTILE_GELSIGHT_KEY]
+        if not isinstance(signal, Tensor):
+            signal = torch.as_tensor(signal)
+        window = (self.config.tactile_window, len(self.config.tactile_pos_xyz), 3)
+        if inference and signal.ndim == 3:
+            signal = signal.unsqueeze(0)
+        if signal.ndim != 4 or tuple(signal.shape[1:]) != window:
+            raise ValueError(
+                f"'{TACTILE_GELSIGHT_KEY}' must have shape [B,{window[0]},{window[1]},3]"
+                f"{' or [' + ','.join(map(str, window)) + ']' if inference else ''}, got {tuple(signal.shape)}"
+            )
+        from .tactile import build_tactile_input, encode_tactile
+
+        device = next(self.parameters()).device
+        encoder = self.tactile_encoder
+        if next(encoder.parameters()).device != device:
+            encoder.to(device)
+        # fp32 end to end, whether or not training runs under bf16 autocast (deployment does not).
+        with torch.autocast(device_type=device.type, enabled=False):
+            tactile_input = build_tactile_input(
+                signal.to(device=device, dtype=torch.float32),
+                pos_xyz=self.config.tactile_pos_xyz,
+                coverage_mask=self.config.tactile_coverage_mask,
+                rotation=self.config.tactile_signal_rotation,
+                finger=self.config.tactile_finger,
+                modality=self.config.tactile_modality,
+                measurement=self.config.tactile_measurement,
+                scales_xyz=self.config.tactile_scales_xyz,
+            )
+            output = encode_tactile(encoder, tactile_input)
+        latent, time_id = output.latent, output.address.time_id
+        batch_size = batch[OBS_LANGUAGE_TOKENS].shape[0] if OBS_LANGUAGE_TOKENS in batch else latent.shape[0]
+        if latent.shape[0] != batch_size:
+            raise ValueError(
+                f"'{TACTILE_GELSIGHT_KEY}' has batch size {latent.shape[0]} but the observation batch has {batch_size}"
+            )
+        if not bool(torch.isfinite(latent).all()):
+            raise ValueError("tactile encoder produced non-finite latents")
+        num_ids = self.config.tactile_window // self.config.tactile_tubelet_size
+        if time_id.numel() and not bool(((time_id >= 0) & (time_id < num_ids)).all()):
+            raise ValueError(f"tactile time_id outside [0, {num_ids})")
+        return latent, time_id
+
     def prepare_action(self, batch):
         """Pad action"""
         actions = pad_vector(batch[ACTION], self.config.max_action_dim)
@@ -1527,11 +1662,20 @@ class PI05Policy(PreTrainedPolicy):
         # Prepare inputs
         images, img_masks = self._preprocess_images(batch)
         states, state_masks = self._prepare_memory_states(batch)
+        tactile_latent, tactile_time_id = self._encode_tactile(batch, inference=True)
         tokens, masks = batch[f"{OBS_LANGUAGE_TOKENS}"], batch[f"{OBS_LANGUAGE_ATTENTION_MASK}"]
 
         # Sample actions using the model (pass through RTC kwargs, no separate state needed for PI05)
         actions = self.model.sample_actions(
-            images, img_masks, tokens, masks, states=states, state_masks=state_masks, **kwargs
+            images,
+            img_masks,
+            tokens,
+            masks,
+            states=states,
+            state_masks=state_masks,
+            tactile_latent=tactile_latent,
+            tactile_time_id=tactile_time_id,
+            **kwargs,
         )
 
         # Unpad actions to actual action dimension
@@ -1554,6 +1698,7 @@ class PI05Policy(PreTrainedPolicy):
         # Prepare inputs
         images, img_masks = self._preprocess_images(batch)
         states, state_masks = self._prepare_memory_states(batch)
+        tactile_latent, tactile_time_id = self._encode_tactile(batch, inference=False)
         tokens, masks = batch[f"{OBS_LANGUAGE_TOKENS}"], batch[f"{OBS_LANGUAGE_ATTENTION_MASK}"]
 
         actions = self.prepare_action(batch)
@@ -1579,6 +1724,8 @@ class PI05Policy(PreTrainedPolicy):
             prefix_mask=prefix_mask,
             states=states,
             state_masks=state_masks,
+            tactile_latent=tactile_latent,
+            tactile_time_id=tactile_time_id,
         )
 
         # Truncate losses to actual action dimensions
@@ -1614,6 +1761,9 @@ class PI05Policy(PreTrainedPolicy):
         # in full, otherwise it stays frozen at its random init and is absent from
         # adapter checkpoints.
         modules_to_save = ["model.proprio_history_proj"] if self.config.use_proprioceptive_memory else []
+        # Same for the GelSight readout: new relative to pi05_base, so train and save it in full.
+        if getattr(self.config, "use_tactile", False):
+            modules_to_save.append("model.tactile_readout")
         return {
             "target_modules": target_modules,
             "modules_to_save": modules_to_save,

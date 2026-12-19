@@ -203,6 +203,25 @@ X-Trainer 这一版的策略配置写明 7 维状态和动作、两路相机。�
 
 完成标准：打开触觉时，从 `pi05_base` 能加载成功，前缀长度增加 K。动作内部仍补到 `max_action_dim`，输出裁回 7 维。
 
+已完成，测试在 `tests/xtrainer/test_tactile_pi05.py`（用一个小的替身代替 PaliGemma）：
+
+- **前缀和读出模块**：前缀顺序是图像、K 个触觉 token（`att_mask` 0）、MEM 状态、语言。读出模块在 `PI05Pytorch.tactile_readout`，只靠策略配置构建。
+- **冻结编码器**：
+  - 由 `PI05Policy.tactile_encoder` 在第一次使用时加载并校验两个 sha256，用 `object.__setattr__` 持有，不是子模块，所以不进 `state_dict`、优化器和 EMA。部署机上 `tactile_bundle` 路径错了，要到第一次推理（warmup）才会报错。
+  - 编码器在 batch 所在的设备上运行，并且总是用 fp32，不受训练时 bf16 autocast 的影响，保证训练和部署的特征一致。
+- **输入形状**：推理可以只给一个 `[T, 63, 3]` 窗口，由策略补 batch 维；窗口数和观测 batch 不一致时报错。
+- **校验只做一次**：latent 的有限值检查和 `time_id` 范围检查，每个 batch 在策略里做一次。读出模块内部不再重复，避免梯度检查点重算时再次同步，也避免 `torch.compile` 断图。
+- **加载和 LoRA**：`_prepare_pretrained_state_dict` 为读出模块的键做 `setdefault`；LoRA 时 `modules_to_save` 包含 `model.tactile_readout`。
+- **真实模型冒烟**（118，CPU，`lerobot/pi05_base` 加上 `lingbot-touch-tiny`）：
+  - 打开触觉时，strict 加载没有缺键；前缀从 532 个 token 变成 540 个（K=8）。
+  - 读出模块新增 395 万参数。
+  - 动作块是 `(1, 50, 7)`，都是有限值。把 Z 清零，同一个噪声下动作最多变化 0.85。
+
+任务 3 之外还有两处没接上，会挡住第一次真实训练：
+
+1. `datasets/factory.py` 的 `resolve_delta_timestamps` 还没对 GelSight 用 `tactile_observation_delta_indices`，这属于任务 4。现在训练 batch 拿到的是 `[B, 63, 3]`，策略会直接报错，不会默默用错数据训练。
+2. 默认归一化（`normalize_observation_keys=None`）会对 GelSight 做 QUANTILES 归一化，这属于任务 5。几乎不接触的点 q01 = q99 = 0，Z 会被放得极大，而且不报错。任务 5 必须把它排除。
+
 ### 任务 4：数据集
 
 改：
@@ -283,6 +302,6 @@ X-Trainer 这一版的策略配置写明 7 维状态和动作、两路相机。�
 
 ## 7. 实现顺序
 
-任务 0 已经定下点阵、信号定义和参考帧，手指槽、朝向和四键标定也已写进 `tactile.json` 草稿并用数据核对过，Z 的基线、死区、量程和坏角偏置也已统计写入，模型包和模态也已定下（`lingbot-touch-tiny`，`magnetic` + `xyz`），剩下的只有滑移段的跟踪。代码可以从任务 1、2 同时开始，任务 3 依赖 2，任务 4、5 依赖 0 和 3，任务 6 依赖 5 的检查点字段，任务 7 跟着每一项写。
+任务 0 已经定下点阵、信号定义和参考帧，手指槽、朝向和四键标定也已写进 `tactile.json` 草稿并用数据核对过，Z 的基线、死区、量程和坏角偏置也已统计写入，模型包和模态也已定下（`lingbot-touch-tiny`，`magnetic` + `xyz`），剩下的只有滑移段的跟踪。用 GelSight SDK 深度图走 `visuotactile` 的设想记在 `doc/gelsight_depth_route.md`，主线不等它。代码可以从任务 1、2 同时开始，任务 3 依赖 2，任务 4、5 依赖 0 和 3，任务 6 依赖 5 的检查点字段，任务 7 跟着每一项写。
 
 GelSight 的读取方式已由采集端确定（V4L2 摄像头，见第 5 节），不需要等 SDK。标记点编码是转换和真机共用的同一份代码；它在 42 Hz 下逐帧跟踪的版本，要在任务 4 之前写好并用可视化工具核对。
