@@ -1,0 +1,43 @@
+schema: planner_phase/v1
+
+# Dataset-specific contract for Cup_top_1216.
+goal: "Tighten the cup lid."
+step_done_criteria: "One tightening stroke is complete: the gripper has finished turning the lid and the lid remains engaged, before the gripper opens to reposition."
+task_done_criteria: "The cup lid is fully tightened; after the final release the lid remains in place and no further tightening stroke is needed."
+
+gripper:
+  state_index: 6
+  closed_when: below
+  threshold: 0.5
+  hysteresis: 0.05
+  min_duration_s: 0.3
+
+phases:
+  - id: 0
+    key: grasp_incomplete
+    name: 抓握中-未完成
+    gripper: closed
+    thought: "夹爪正在抓握，当前动作还没有完成，继续执行"
+    previous_command: in progress
+    instruction: keep
+  - id: 1
+    key: grasp_complete
+    name: 抓握中-已完成
+    gripper: closed
+    thought: "夹爪正在抓握，当前动作已经完成，接下来松开夹爪"
+    previous_command: in progress
+    instruction: keep
+  - id: 2
+    key: release_continue
+    name: 已释放-继续
+    gripper: open
+    thought: "夹爪已松开，结合历史任务还没有完成，继续执行"
+    previous_command: in progress
+    instruction: keep
+  - id: 3
+    key: release_end
+    name: 已释放-结束
+    gripper: open
+    thought: "夹爪已松开，结合历史任务已经全部完成，结束"
+    previous_command: completed
+    instruction: done
