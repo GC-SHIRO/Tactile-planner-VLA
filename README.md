@@ -229,7 +229,7 @@ python scripts/xtrainer/run_real.py --host 127.0.0.1 --port 8000 \
 
 ### 8.1 Planner
 
-这一版**还不支持 planner 闭环**：`run_real_planner.py` 仍按双臂编写，运行时会直接报错退出。杯盖任务的 planner 方案正在商议：由 planner（Qwen）发出停止信号，它的指令替换 Pi05 的任务文字，标签使用 5.3 节的两状态。进展见 [doc/tactile_next_plan.md](doc/tactile_next_plan.md) A6。`tools/planner/` 里的 SFT、训练和评估工具来自折纸盒任务，用法见 [doc/archive/planner_training.md](doc/archive/planner_training.md)，要按新任务改过才能用。
+这一版**还不支持 planner 闭环**：`run_real_planner.py` 仍按双臂编写，运行时会直接报错退出。本轮实验不启用 planner，只用 Pi05 带触觉和不带触觉做对照；planner 方案的讨论暂存在 [doc/idea/planner_policy_coupling.md](doc/idea/planner_policy_coupling.md)。进展见 [doc/tactile_next_plan.md](doc/tactile_next_plan.md) A6。`tools/planner/` 里的 SFT、训练和评估工具来自折纸盒任务，用法见 [doc/archive/planner_training.md](doc/archive/planner_training.md)，要按新任务改过才能用。
 
 ## 9. 排查与测试
 
