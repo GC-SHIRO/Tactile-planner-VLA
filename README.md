@@ -8,7 +8,8 @@
 设计与进度见：
 
 - [doc/tactile_integration.md](doc/tactile_integration.md)：触觉接入的契约、数据流和任务 0–6，接口细节以它为准
-- [doc/tactile_next_plan.md](doc/tactile_next_plan.md)：下一阶段计划（训练、planner、真机）
+- [doc/tactile_next_plan.md](doc/tactile_next_plan.md)：下一阶段计划（训练、停止头、真机）
+- [doc/pi05_stop_head.md](doc/pi05_stop_head.md)：Pi05 停止头（用 lm_head 输出停止信号）的设计
 - [doc/gelsight_marker_encoding.md](doc/gelsight_marker_encoding.md)：GelSight 画面怎样编码成每个标记点的 (dx, dy, Z)
 
 双臂折纸盒任务（14 维、三路相机、planner 切换子任务）的文档已移到 [doc/archive/](doc/archive/README.md)，在本分支不适用；main 分支上仍然有效。
@@ -229,7 +230,7 @@ python scripts/xtrainer/run_real.py --host 127.0.0.1 --port 8000 \
 
 ### 8.1 Planner
 
-这一版**还不支持 planner 闭环**：`run_real_planner.py` 仍按双臂编写，运行时会直接报错退出。本轮实验不启用 planner，只用 Pi05 带触觉和不带触觉做对照；planner 方案的讨论暂存在 [doc/idea/planner_policy_coupling.md](doc/idea/planner_policy_coupling.md)。进展见 [doc/tactile_next_plan.md](doc/tactile_next_plan.md) A6。`tools/planner/` 里的 SFT、训练和评估工具来自折纸盒任务，用法见 [doc/archive/planner_training.md](doc/archive/planner_training.md)，要按新任务改过才能用。
+这一版**还不支持 planner 闭环**：`run_real_planner.py` 仍按双臂编写，运行时会直接报错退出。本轮实验不启用 planner，停止信号由 Pi05 的停止头输出（用 lm_head，设计见 [doc/pi05_stop_head.md](doc/pi05_stop_head.md)），`run_real.py` 据此执行机械停止。进展见 [doc/tactile_next_plan.md](doc/tactile_next_plan.md) A6。`tools/planner/` 里的 SFT、训练和评估工具来自折纸盒任务，用法见 [doc/archive/planner_training.md](doc/archive/planner_training.md)，要按新任务改过才能用。
 
 ## 9. 排查与测试
 

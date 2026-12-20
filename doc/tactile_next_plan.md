@@ -91,12 +91,11 @@
 - 数据集已重建并核对：`Cup_top_1216_phase_labels_v2`、`Cup_top_1216_phases_21hz_v2`（标准）、`Cup_top_1216_phases_21hz_v2_tactile`（训练用）。旧的四阶段 21 Hz 数据集已删除。
 - 待商议：planner 的触觉输入（倾向 GelSight 灰度残差图）、Pi05 逐帧任务文字的生成、planner SFT 数据、评估（停得早或晚）、`run_real_planner.py` 适配。
 
-进展（2026-12-21）：**本轮不启用 planner，A6 搁置。**
+进展（2026-12-21）：**本轮不启用 planner，停止信号改由 Pi05 自己输出。**
 
 - 残差分析：倒数第二次抓握和更早的抓握在触觉上分不开（AUC 约 0.55 到 0.6），只有最后一次抓握里的打滑能清楚识别（0.5 秒残差 AUC 0.89）。据此标签改为 v3，done 从最后一次抓握打滑开始，交接文档见 `phase_labels_v3_dataset_handoff.md`。
-- 本轮只验证核心假设："触觉能在视觉和动作分辨不出来的时候，帮助 VLA 完成任务"。做法是 Pi05 带 LingBot-Touch 和不带触觉做对照（A2、B3），任务文字固定为 `Tighten the cup lid.`，停止由 Pi05 自己的动作体现（松开夹爪），不靠 planner。
-- v3 标签在本轮用于离线评估：比较 Pi05 松开的时刻和打滑起点。
-- planner 的方案讨论（判停归谁、两边怎么通信、"事件触发 + Pi05 上行触觉信号"的组合）暂存在 `idea/planner_policy_coupling.md`，以后再议。
+- 停止信号：用 PaliGemma 的 lm_head 在前缀末尾输出 continue / stop，用 v3 的 `phase_index` 训练；`run_real.py` 在 `stop_prob` 连续超过阈值时执行机械停止（张开夹爪、结束运行）。设计见 `pi05_stop_head.md`。Pi05 的任务文字固定为 `Tighten the cup lid.`。
+- 核心假设"触觉能在视觉和动作分辨不出来的时候，帮助 VLA 完成任务"，用带触觉和不带触觉的停止头对照来检验（A2、B3）。
 
 ### A7. 合并到 main
 
@@ -120,6 +119,6 @@
 
 ## 顺序
 
-- A1 已完成，A3 第 1 步统计已完成，A3 其余部分暂时搁置。planner（A6）本轮不启用，已搁置；v3 标签交给另一个 agent 处理；A2 等你给出训练机器。
+- A1 已完成，A3 第 1 步统计已完成，A3 其余部分暂时搁置。planner（A6）本轮不启用，改做 Pi05 停止头（代码可以先写）；v3 标签交给另一个 agent 处理；A2 等 v3 数据和训练机器。
 - A5 可以随时做。
 - 回到机器旁：B1，然后 B2，最后 B3（需要 A2 的检查点）。
