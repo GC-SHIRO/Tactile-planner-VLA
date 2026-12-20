@@ -68,7 +68,7 @@ def _video(root: Path, row) -> tuple[Path, float]:
 def decode_frames(root: Path, row, frame_ids=None, fps: float = SRC_FPS, step: int = STEP) -> dict[int, np.ndarray]:
     """Decode episode frames (episode-local indices at ``fps``). ``None`` = every ``step``-th frame.
 
-    The defaults fit the 42 Hz ``Cup_top_1216``; pass ``fps=21, step=1`` for ``Cup_top_1216_phases_21hz``.
+    The defaults fit the 42 Hz ``Cup_top_1216``; pass ``fps=21, step=1`` for ``Cup_top_1216_phases_21hz_v2``.
     """
     path, t0 = _video(root, row)
     n = int(row["length"])

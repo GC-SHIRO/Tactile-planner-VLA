@@ -2,9 +2,9 @@
 """Derive a LeRobot v3.0 dataset with ``observation.tactile.gelsight`` from the recorded GelSight JPEGs.
 
     python scripts/xtrainer/add_tactile_to_dataset.py \
-        --src ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz \
+        --src ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_v2 \
         --raw ~/Gelsight/datasets/Cup_top_1216/collect_data \
-        --out ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_tactile --workers 16
+        --out ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_v2_tactile --workers 16
 
 The source dataset is only read. The output has the same rows and columns as the source plus
 ``observation.tactile.gelsight`` (float32 ``[63, 3]`` = ``[dx_mm, dy_mm, Z']`` per frame, see

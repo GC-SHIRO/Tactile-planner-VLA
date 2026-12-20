@@ -12,9 +12,9 @@ The source is read only. A new dataset is written with ``LeRobotDataset.create``
 
     conda activate xtrainer-pi05
     python tools/dataset_fixes/lerobot_v3_downsample.py \
-        --root ~/Gelsight/dataset_lerobot/Cup_top_1216_phases \
-        --output ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz \
-        --repo-id ShiroAkiyama/cup_top_1216_phases_21hz
+        --root /tmp/v2_build/Cup_top_1216_phases_v2 \
+        --output ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_v2 \
+        --repo-id ShiroAkiyama/cup_top_1216_phases_21hz_v2
     # quick check on 2 episodes: add --limit 2 --output /tmp/ds_test
 """
 

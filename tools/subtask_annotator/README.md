@@ -1,6 +1,6 @@
 # 子任务标注工具
 
-局域网网页，多人一起给 LeRobot v3 数据集切分子任务。方案背景见 [doc/fold_box_plan.md](../../doc/fold_box_plan.md) 第 1、2 节。
+局域网网页，多人一起给 LeRobot v3 数据集切分子任务。方案背景见 [doc/archive/fold_box_plan.md](../../doc/archive/fold_box_plan.md) 第 1、2 节。
 
 **直接就地修改数据集。只能在副本上用。** 除数据集本身外不存任何东西：标注结果就是每帧的 `task_index`；编辑锁只在服务进程内存里。
 

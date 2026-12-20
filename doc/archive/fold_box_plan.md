@@ -43,7 +43,7 @@ subtasks:
 
 约定：
 - **每一步的长度**：一般 10–40 秒，总共 10–20 步。每一步的结束状态必须在画面上能清楚分辨出来。
-- **文本格式**：全部小写，**不使用下划线**。原因是 [processor_pi05.py:83](../src/lerobot/policies/pi05/processor_pi05.py#L83) 会把 `_` 替换成空格。
+- **文本格式**：全部小写，**不使用下划线**。原因是 [processor_pi05.py:83](../../src/lerobot/policies/pi05/processor_pi05.py#L83) 会把 `_` 替换成空格。
 - **冻结时间**：清单定下来之后才开始标注。标注过程中如果要增删步骤，所有已标注的数据都要重新检查。
 - **`end_state`**：同时用作标注规范和 planner 的 `system_prompt` 素材。
 
@@ -51,7 +51,7 @@ subtasks:
 
 ## 2. 数据标注网站（局域网，多人协作）
 
-部署在存放数据的那台机器上，组员通过浏览器访问。实现和用法见 [tools/subtask_annotator/](../tools/subtask_annotator/README.md)。
+部署在存放数据的那台机器上，组员通过浏览器访问。实现和用法见 [tools/subtask_annotator/](../../tools/subtask_annotator/README.md)。
 
 **原则：先复制一份数据集，网站直接就地修改这份副本。除数据集本身外不另存任何东西（没有数据库，也没有 segments 文件）。** 原始数据集不动，作为备份。
 
@@ -105,11 +105,11 @@ v3 格式会把多个 episode 拼进同一个 mp4 文件，所以网页不能直
 **全部完成后的收尾（一次性脚本）**：
 - 确认已经没有帧还在用原始 task。
 - 从 `meta/tasks.parquet` 里删掉原始 task，把子任务的 `task_index` 重新编号为 `0..N-1`，同步重写所有 data parquet 的 `task_index` 列，更新 `total_tasks`。
-  - 不删也能训练，但 planner 的 `training_vocabulary`（[planner.py:283](../src/lerobot/rollout/planner.py#L283)）会把 `tasks.parquet` 里的所有字符串都当成可用指令，原始 task 留着会混进去。
+  - 不删也能训练，但 planner 的 `training_vocabulary`（[planner.py:283](../../src/lerobot/rollout/planner.py#L283)）会把 `tasks.parquet` 里的所有字符串都当成可用指令，原始 task 留着会混进去。
 - 视频不受影响。`stats.json` 里 `task_index` 的统计量会过期，但训练只归一化 state/action，不用重算。
-- 清掉 HF datasets 的缓存，用 `LeRobotDataset` 加载，随机抽帧检查 `item["task"]` 是否和标注一致（读取路径见 [dataset_reader.py:529](../src/lerobot/datasets/dataset_reader.py#L529)）。
+- 清掉 HF datasets 的缓存，用 `LeRobotDataset` 加载，随机抽帧检查 `item["task"]` 是否和标注一致（读取路径见 [dataset_reader.py:529](../../src/lerobot/datasets/dataset_reader.py#L529)）。
 
-注意：仓库自带的 `modify_tasks`（[dataset_tools.py:1472](../src/lerobot/datasets/dataset_tools.py#L1472)）只能按整条 episode 设置 task，**不能逐帧设置**，所以写入逻辑要自己实现。
+注意：仓库自带的 `modify_tasks`（[dataset_tools.py:1472](../../src/lerobot/datasets/dataset_tools.py#L1472)）只能按整条 episode 设置 task，**不能逐帧设置**，所以写入逻辑要自己实现。
 ---
 
 ## 3. （已合并到 2.4）
@@ -123,8 +123,8 @@ v3 格式会把多个 episode 拼进同一个 mp4 文件，所以网页不能直
 ### 4.1 为什么要覆盖 VLM
 
 - 原来全程只有一个 prompt，VLM 没有理由去关注语言输入。换成按子任务切换 prompt 后，flow loss 会逼着 VLM 把"当前 prompt"和"该做的动作"对应起来。
-- 默认的 PEFT 目标只包括 action expert 的 q/v 和几个投影层（见 [modeling_pi05.py:1606-1620](../src/lerobot/policies/pi05/modeling_pi05.py#L1606-L1620)），**不包括 VLM**，所以必须手动指定 `target_modules`。
-- 训练时的 prompt 由 [processor_pi05.py:88](../src/lerobot/policies/pi05/processor_pi05.py#L88) 自动拼成 `Task: <子任务文本>, State: <离散化状态>;\nAction: `，不需要改代码。
+- 默认的 PEFT 目标只包括 action expert 的 q/v 和几个投影层（见 [modeling_pi05.py:1606-1620](../../src/lerobot/policies/pi05/modeling_pi05.py#L1606-L1620)），**不包括 VLM**，所以必须手动指定 `target_modules`。
+- 训练时的 prompt 由 [processor_pi05.py:88](../../src/lerobot/policies/pi05/processor_pi05.py#L88) 自动拼成 `Task: <子任务文本>, State: <离散化状态>;\nAction: `，不需要改代码。
 
 ### 4.2 建议参数
 
@@ -163,7 +163,7 @@ v3 格式会把多个 episode 拼进同一个 mp4 文件，所以网页不能直
 
 ### 5.1 用的是仓库自带的外部 planner
 
-- 实现在 [rollout/planner.py](../src/lerobot/rollout/planner.py) 的 `VlmPlanner`。
+- 实现在 [rollout/planner.py](../../src/lerobot/rollout/planner.py) 的 `VlmPlanner`。
 - 它通过 **OpenAI 兼容的 API** 调用 VLM。模型部署在哪台机器上不在本计划范围内，只要求能提供这个接口。
 - 每一轮的输入：系统提示、请求文本（包括允许的指令清单）、最近 N 组"(观测图像，当时下发的指令，模型当时的判断)"，以及当前图像。
 - 每一轮的输出是一个 JSON：`{"scene": ..., "previous_command": "completed|in progress|failed|none", "instruction": ...}`。
@@ -216,19 +216,19 @@ v3 格式会把多个 episode 拼进同一个 mp4 文件，所以网页不能直
 
 ## 6. VLA 切换：直接用现有机制，不改代码
 
-- **引擎**：`--inference.type=rtc`，RTC 用 guided 模式（[configuration_rtc.py:70](../src/lerobot/policies/rtc/configuration_rtc.py#L70)）。
+- **引擎**：`--inference.type=rtc`，RTC 用 guided 模式（[configuration_rtc.py:70](../../src/lerobot/policies/rtc/configuration_rtc.py#L70)）。
 - **建议值**：
   - `--inference.queue_threshold=30`（默认值）
   - `--inference.rtc.execution_horizon=10`（默认值）
   - `--fps` 和数据集保持一致
 - **切换流程**：
-  1. planner 应用新指令，调用 `set_task`，`task_version` 加 1（[rtc.py:308](../src/lerobot/inference/rtc.py#L308)）。
-  2. 队列剩余动作降到 `queue_threshold` 以下时，RTC 线程发起下一次请求，这时会读取最新的 prompt（[rtc.py:572-574](../src/lerobot/inference/rtc.py#L572-L574)）。
-  3. 用旧 prompt 算出、还没进队列的 chunk 会被丢弃（[rtc.py:644](../src/lerobot/inference/rtc.py#L644)）。
+  1. planner 应用新指令，调用 `set_task`，`task_version` 加 1（[rtc.py:308](../../src/lerobot/inference/rtc.py#L308)）。
+  2. 队列剩余动作降到 `queue_threshold` 以下时，RTC 线程发起下一次请求，这时会读取最新的 prompt（[rtc.py:572-574](../../src/lerobot/inference/rtc.py#L572-L574)）。
+  3. 用旧 prompt 算出、还没进队列的 chunk 会被丢弃（[rtc.py:644](../../src/lerobot/inference/rtc.py#L644)）。
   4. 新 chunk 替换队列，guided RTC 把它和旧 chunk 剩余的动作平滑衔接。在这之前，机器人一直在执行旧队列，**不会硬停**。
 - **Position hold**：如果机器人开启了 position hold，切换瞬间恰好有旧推理在跑时，机器人会原地停住，等新 chunk 再动。折纸场景**不建议开**，从静止起步和训练数据里的动作分布不一致。
 - **对数据的要求**：切换有 3–5 秒延迟，这段时间机器人还在执行上一步的 prompt。所以训练数据里，每一步完成后的一小段，模型的行为要是安全的（停住或者小幅调整），而不是把这一步重做一遍。标注边界时要注意这一点。
-- **人工兜底**：交互模式（`--interactive=true`）下可以随时用 `/subtask <文本>` 手动接管，用 `/autosteer off` 关闭 planner（[rollout/interactive.py](../src/lerobot/rollout/interactive.py)）。
+- **人工兜底**：交互模式（`--interactive=true`）下可以随时用 `/subtask <文本>` 手动接管，用 `/autosteer off` 关闭 planner（[rollout/interactive.py](../../src/lerobot/rollout/interactive.py)）。
 
 ---
 

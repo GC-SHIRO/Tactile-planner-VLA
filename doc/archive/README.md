@@ -1,0 +1,13 @@
+# 归档文档
+
+这里放已经完成、或在 `tactile-encoder` 分支上已经不适用的文档。只作历史记录，不要按里面的命令操作。现行文档见上一级 `doc/`。
+
+| 文件 | 归档原因 | 归档日期 |
+|---|---|---|
+| `phase_labels_v2_dataset_handoff.md` | **已完成**。这份交接文档交代了两状态标签 v2 数据集怎么重建。数据集已经生成（`Cup_top_1216_phase_labels_v2`、`Cup_top_1216_phases_21hz_v2`），后来又补了 `Cup_top_1216_phases_21hz_v2_tactile`。第 7 节第 7 条要求对 21 Hz 数据集跑 `validate_dataset`，这条写错了：这项校验只适用于触觉派生数据集。 | 2026-12-20 |
+| `Cup_top_1216_v2_dataset_report.md` | **已完成**。这是接手的 agent 对上一份交接的执行汇报。复查情况：top 视频补帧后，与标准数据集逐帧对齐。报告里的 `validate_dataset` 失败，是因为它用了 118 上旧克隆里的双臂版训练脚本，换成当前版本后，触觉派生数据集能通过。汇报中提到的旧数据集 `Cup_top_1216_phases_21hz`（以及 `_tactile`）已于同日删除，Hugging Face 上 `ShiroAkiyama/cup_top_1216_phases_21hz` 有一份公开副本。 | 2026-12-20 |
+| `fold_box_plan.md` | **本分支失效**。这是折纸盒长任务的方案：双臂 14 维、三路相机、子任务 prompt 切换。本分支已经改成左臂 7 维、两路相机加 GelSight，`train_pi05.py` 只接受这种数据，`run_real_planner.py` 已停用。main 分支上仍然有效。 | 2026-12-20 |
+| `fold_box_pipeline.md` | **本分支失效**。这是折纸盒任务从环境到真机的全流程，原因同上：其中的转换、训练、部署命令都按双臂写，在本分支跑不通。 | 2026-12-20 |
+| `planner_training.md` | **已完成**。这是折纸盒任务的 planner 训练手册（Qwen3.5-4B LoRA，在 .20 上），Box 任务的 planner 已经训练完。杯盖任务的 planner 还在商议中（见 `tactile_next_plan.md` A6）。到时候第 3、4 节的环境（`qwen35-train`、`qwen35-serve`）和目录约定可以参考，但指令清单和 prompt 要重新定。 | 2026-12-20 |
+
+文件移进来时，文中的相对链接已改成从本目录出发（`../../`）。

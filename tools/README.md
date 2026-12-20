@@ -11,7 +11,7 @@
 | `download_pi05_weights_hf.sh` | Hugging Face 下载入口 |
 | `download_pi05_weights_modelscope.sh` | ModelScope 下载入口 |
 | `download_pi05_weights.py` | 共享下载、完整性检查及离线 tokenizer 路径配置 |
-| `transform_xtrainer_dataset_images.py` | 生成 v3 视频数据集副本，仅将右手图像旋转 180°；用法见主 README 第 5.2 节 |
+| `transform_xtrainer_dataset_images.py` | 生成 v3 视频数据集副本，仅将右手图像旋转 180°；只用于旧的双臂数据，见主 README 第 10 节 |
 | `gelsight_visualize/` | GelSight 标记点编码 (dx, dy, Z) 的抽样图和整条 episode 视频；`z_stats.py` 在全数据集上统计 Z 的基线、死区、坏角偏置和量程 `s_z`；`modality_probe.py` 用线性探针比较 LingBot-Touch 两种模态接法；编码实现在 `deploy/xtrainer/real/hardware/gelsight_markers.py`，与数据集转换 `scripts/xtrainer/add_tactile_to_dataset.py` 共用；见 `doc/gelsight_marker_encoding.md` |
 
 ## 环境

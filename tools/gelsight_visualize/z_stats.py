@@ -8,6 +8,8 @@ Two steps in one command:
    over all pixels and channels of the decoded RGB, NaN for frame 0), ``centers``, ``cells``, ``pitch_px``.
 2. statistics over the whole cache -> printed tables and a JSON summary (``--out``).
 
+    # needs the four-phase v1 phase_index (phase 2/3 = released): Cup_top_1216_phases_21hz, deleted from 118 on
+    # 2026-12-20, copy on the Hub as ShiroAkiyama/cup_top_1216_phases_21hz. The two-state v2 dataset has no phase 2/3.
     python tools/gelsight_visualize/z_stats.py --root ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz \
         --raw ~/Gelsight/datasets/Cup_top_1216/collect_data \
         --cache /tmp/te_zstats/cache --out /tmp/te_zstats/z_stats.json --workers 16

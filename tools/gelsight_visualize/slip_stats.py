@@ -6,6 +6,8 @@ neighbouring marker. This script compares that with incremental tracking over ev
 (~42 Hz rows, the sensor itself gives ~25 new images/s; byte-identical repeats are skipped), which only has to
 follow the motion between two consecutive images:
 
+    # needs the four-phase v1 phase_index (phase 2/3 = released): Cup_top_1216_phases_21hz, deleted from 118 on
+    # 2026-12-20, copy on the Hub as ShiroAkiyama/cup_top_1216_phases_21hz. The two-state v2 dataset has no phase 2/3.
     python tools/gelsight_visualize/slip_stats.py --root ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz \
         --raw ~/Gelsight/datasets/Cup_top_1216/collect_data --cache /tmp/te_slip/cache \
         --out /tmp/te_slip/slip_stats.json --workers 16

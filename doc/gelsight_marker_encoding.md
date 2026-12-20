@@ -15,7 +15,7 @@
 
 ## 1. 数据来源
 
-数据集是 `dobot@192.168.20.118:~/Gelsight/dataset_lerobot/Cup_top_1216`（LeRobot v3.0，95 条 episode，7 维左臂，`fps=42`）。GelSight 画面在 `observation.images.gelsight` 视频里。之后的标准数据集是 `Cup_top_1216_phases_21hz`（加了阶段标签、剔除 episode 3、已降到 21 Hz），本文的统计和图仍来自 `Cup_top_1216`，编码流程对两者相同。
+数据集是 `dobot@192.168.20.118:~/Gelsight/dataset_lerobot/Cup_top_1216`（LeRobot v3.0，95 条 episode，7 维左臂，`fps=42`）。GelSight 画面在 `observation.images.gelsight` 视频里。现在的标准数据集是 `Cup_top_1216_phases_21hz_v2`（加了两状态标签、剔除 episode 3、已降到 21 Hz；它取代了四阶段标签的 `Cup_top_1216_phases_21hz`，两者帧完全相同，旧的已于 2026-12-20 删除），本文的统计和图仍来自 `Cup_top_1216`，编码流程对两者相同。
 
 这一路画面经过了三步处理：
 
@@ -25,7 +25,7 @@
 
 这三步带来两个已知问题：
 
-- **重复帧**：按原始 JPEG 的哈希统计，GelSight 实际只有约 18.8 Hz 不同的图像，每张在 42 Hz 下重复 2 到 3 次。降到 21 Hz 后，`Cup_top_1216_phases_21hz` 里 15.1% 的 GelSight 帧与上一帧完全相同（每条 episode 12% 到 17.5%），另有约 5% 的不同图像落在奇数帧上被丢掉。重复帧的位移变化为 0，逐帧跟踪可以直接处理。
+- **重复帧**：按原始 JPEG 的哈希统计，GelSight 实际只有约 18.8 Hz 不同的图像，每张在 42 Hz 下重复 2 到 3 次。降到 21 Hz 后，`Cup_top_1216_phases_21hz_v2` 里 15.1% 的 GelSight 帧与上一帧完全相同（每条 episode 12% 到 17.5%），另有约 5% 的不同图像落在奇数帧上被丢掉。重复帧的位移变化为 0，逐帧跟踪可以直接处理。
 - **两次有损压缩**：JPEG 之后又转 h264，这抬高了 Z 的噪声底线。
 
 ## 2. 编码流程
@@ -147,7 +147,7 @@ LingBot-Touch 的视觉触觉分支预训练时只见过标量 Z（XY 为 0）�
 
 ## 6. Z 的零点和量程
 
-`tools/gelsight_visualize/z_stats.py` 在 `Cup_top_1216_phases_21hz` 全部 94 条 episode、67,650 帧上统计 Z，从原始 JPEG（`--source raw`）和数据集视频各算一遍。在 118 上用 16 个进程，约 1 分钟跑完；另一次独立复算的结果完全一致。
+`tools/gelsight_visualize/z_stats.py` 在 `Cup_top_1216_phases_21hz`（四阶段标签，帧与现在的 v2 相同）全部 94 条 episode、67,650 帧上统计 Z，从原始 JPEG（`--source raw`）和数据集视频各算一遍。在 118 上用 16 个进程，约 1 分钟跑完；另一次独立复算的结果完全一致。
 
 - **帧的选取**：无接触帧是阶段 2/3、夹爪大于 0.9、离阶段切换至少 10 帧、并排除第 0 帧，共 14,687 帧；接触帧是阶段 0/1、夹爪小于 0.5、同样留 10 帧余量，共 13,555 帧。余量取 10 帧，是因为 Z 在阶段切换后要滞后才反应：松开时中位数 4 帧，抓握时中位数 5 帧，最多 9 帧。
 - **Z 不依赖跟踪**：Z 只用参考中心和两帧各自检测到的标记点掩码，深压和滑移时的跟踪错配不影响 Z。
@@ -181,17 +181,17 @@ python3 tools/gelsight_visualize/render_video.py /tmp/gel/ep53.npz /tmp/gel/ep53
 - `samples` 可以用 `--episodes 5 33` 固定 episode，用 `--n-episodes`、`--n-times` 改数量。
 - `render_video.py` 的颜色和灰度上限默认是 `--zmax 35`、`--diff-max 60`，全程固定，帧与帧之间可以直接比较。
 - 整条 episode 的 `.npz` 约 300 MB（826 帧）。
-- `extract.py` 从 `meta/info.json` 读录制帧率：42 Hz 的 `Cup_top_1216` 隔帧取，21 Hz 的 `Cup_top_1216_phases_21hz` 每帧都取。
-- Z 统计：`python tools/gelsight_visualize/z_stats.py --root ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz --raw ~/Gelsight/datasets/Cup_top_1216/collect_data --cache /tmp/gel_z --out /tmp/gel_z/summary.json --source raw --workers 16`。
+- `extract.py` 从 `meta/info.json` 读录制帧率：42 Hz 的 `Cup_top_1216` 隔帧取，21 Hz 的 `Cup_top_1216_phases_21hz_v2` 每帧都取。
+- Z 统计要用四阶段 `phase_index`（阶段 2/3 = 已松开）。118 上的 `Cup_top_1216_phases_21hz` 已删除，复算时从 Hugging Face 的 `ShiroAkiyama/cup_top_1216_phases_21hz` 取，两状态的 v2 没有阶段 2/3，不能直接用：`python tools/gelsight_visualize/z_stats.py --root ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz --raw ~/Gelsight/datasets/Cup_top_1216/collect_data --cache /tmp/gel_z --out /tmp/gel_z/summary.json --source raw --workers 16`。
 - 点阵和坏角的参数是针对这块胶写死的（`gelsight_markers.py` 顶部的常量）。换胶后要重新确认间距 1.8 mm 和坏角位置。
 
 生成带触觉的数据集（从仓库根目录运行，约 1 分钟）：
 
 ```bash
 PYTHONPATH=src python scripts/xtrainer/add_tactile_to_dataset.py \
-    --src ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz \
+    --src ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_v2 \
     --raw ~/Gelsight/datasets/Cup_top_1216/collect_data \
-    --out ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_tactile --workers 16
+    --out ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_v2_tactile --workers 16
 ```
 
 - 只读源数据集。输出目录已存在、或与源相同，直接拒绝。

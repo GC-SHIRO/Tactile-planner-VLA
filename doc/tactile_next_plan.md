@@ -1,6 +1,6 @@
 # 触觉接入：下一阶段计划
 
-接 `tactile_integration.md`。任务 0 到 6 已经完成，推理服务和真机客户端在 `e29266a`：单左臂 7 维、`top` 和 `left_wrist` 两路相机、GelSight 16 帧窗口。真机端的窗口和派生数据集 `Cup_top_1216_phases_21hz_tactile` 逐位相同，接口也已对照采集端核对过，只是 GelSight 和相机还没有上机测。
+接 `tactile_integration.md`。任务 0 到 6 已经完成，推理服务和真机客户端在 `e29266a`：单左臂 7 维、`top` 和 `left_wrist` 两路相机、GelSight 16 帧窗口。真机端的窗口和派生数据集 `Cup_top_1216_phases_21hz_v2_tactile` 逐位相同，接口也已对照采集端核对过，只是 GelSight 和相机还没有上机测。
 
 本文件把剩下的工作分成两类：A 类不需要人在机器旁，现在就能做；B 类要上真机。
 
@@ -20,7 +20,7 @@
 
 完成标准：
 
-- 在 118 上对 Cup_top_1216 的原始数据转换一遍（输出到 /tmp 或新目录，源数据只读）。除阶段标签外，结果与 `Cup_top_1216_phases_21hz_tactile` 的动作、状态、触觉逐帧相同。两路视频解码后逐帧对得上：h264 有损，按容差比较。
+- 在 118 上对 Cup_top_1216 的原始数据转换一遍（输出到 /tmp 或新目录，源数据只读）。除阶段标签外，结果与 `Cup_top_1216_phases_21hz_v2_tactile` 的动作、状态、触觉逐帧相同。两路视频解码后逐帧对得上：h264 有损，按容差比较。
 - 结果能直接通过 `train_pi05.py --tactile` 的数据集校验。
 - 原来的双臂 14 维格式要么照常工作，要么明确报错，不能悄悄转成错的。
 - 测试：用合成的小份原始数据（几帧 pickle 加合成点阵 JPEG）覆盖 7 维、两路相机、抽帧、触觉列和各种报错；`test_turbo_conversion.py` 按新契约更新。
@@ -31,7 +31,7 @@
 - 新参数：`--stride N`（每条 episode 取原始第 0、N、2N… 帧）、`--tactile`（只在单臂格式下可用）、`--contract`、`--exclude <原始目录名>`（名字不存在会报错，防止拼错）。turbo 版另有 `--tactile-workers`（用 spawn 进程池按 episode 预先算触觉）和 `--vcodec`。
 - 输出旁边写 `xtrainer_sources.json`（每条 episode 对应的原始目录、保留的原始帧号范围、stride、排除项、触觉契约 sha256），阶段标签工具读它来对应 `raw_dir`。
 - 顺手修了 turbo 版原有的问题：写死的 `vcodec="libx264"` 不被当前 LeRobot 接受，真跑会在第一帧报错（原测试把编码器配置 mock 掉了，没发现）。现在默认 `h264`，并加了测试用真实的 `RGBEncoderConfig` 检查默认值。
-- 在 118 上用 turbo 版对 Cup_top_1216 全量转换（`--stride 2 --fps 21 --tactile --exclude 20261217191640`，约 15 分钟，输出在 /tmp，核对后已删除），与 `Cup_top_1216_phases_21hz_tactile` 对比：
+- 在 118 上用 turbo 版对 Cup_top_1216 全量转换（`--stride 2 --fps 21 --tactile --exclude 20261217191640`，约 15 分钟，输出在 /tmp，核对后已删除），与 `Cup_top_1216_phases_21hz_tactile` 对比（旧的四阶段版，已删除；它的动作、状态、触觉和现在的 `Cup_top_1216_phases_21hz_v2_tactile` 逐位相同）：
   - 94 条、67,650 帧，`fps`、版本、`robot_type` 相同；特征只差 `phase_index`（阶段标签单独加）。
   - `observation.state`、`action`、触觉三列逐位相同；`episode_index`、`frame_index`、`index`、`timestamp` 相同；统计量相同；episode 与原始目录的对应和 `phase_labels.json` 一致。
   - 两路视频抽 3 条 episode、每条 25 帧：与派生数据集的平均差 1.8–2.3 个灰度级，都小于与相邻帧的差，帧没有错位。派生数据集的视频经过 42 Hz、21 Hz 两次 h264，这次只编码一次。
@@ -84,6 +84,13 @@
 - `run_real_planner.py` 怎样接新的 `run_real.py`：7 维、两路相机、触觉窗口、复位与等夹爪流程。
 - 验证方式：先离线回放阶段切换，再上真机。
 
+进展（2026-12-20）：
+
+- 已定：停止信号由 planner（Qwen）发出，planner 和 Pi05 视为一个整体；planner 的指令直接替换 Pi05 的任务文字；planner 的推理只保留触觉表征，不写描述。
+- 阶段标签改成两状态：`continue`（0）和 `done`（1）。规则：倒数第二次抓握的后半段、最后一次抓握和最后释放标为 `done`，两次抓握之间夹爪张开的那段仍是 `continue`。脚本是 `tools/dataset_fixes/phase_labels_two_state.py`，过程见 `archive/phase_labels_v2_dataset_handoff.md`。
+- 数据集已重建并核对：`Cup_top_1216_phase_labels_v2`、`Cup_top_1216_phases_21hz_v2`（标准）、`Cup_top_1216_phases_21hz_v2_tactile`（训练用）。旧的四阶段 21 Hz 数据集已删除。
+- 待商议：planner 的触觉输入（倾向 GelSight 灰度残差图）、Pi05 逐帧任务文字的生成、planner SFT 数据、评估（停得早或晚）、`run_real_planner.py` 适配。
+
 ### A7. 合并到 main
 
 `tactile-encoder` 现在比 main 多了任务 3 之后的所有提交（main 上次手动合并到 a9571dd）。什么时候合并、要不要先等真机测试通过，由你决定。
@@ -106,6 +113,6 @@
 
 ## 顺序
 
-- A1 已完成，A3 第 1 步统计已完成，A3 其余部分暂时搁置。接下来商议 planner（A6）；A2 等你给出训练机器。
+- A1 已完成，A3 第 1 步统计已完成，A3 其余部分暂时搁置。planner（A6）正在商议，两状态标签和 v2 数据集已完成；A2 等你给出训练机器。
 - A5 可以随时做。
 - 回到机器旁：B1，然后 B2，最后 B3（需要 A2 的检查点）。

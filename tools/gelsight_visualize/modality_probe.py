@@ -23,6 +23,8 @@ Probe tasks (labels from the dataset parquet):
     phase        4-way phase_index on every anchor frame
     twist        joint-6 speed over the next 3 frames (state[5]), gripper closed; ridge R^2
 
+    # $R needs the four-phase v1 phase_index (phase 2/3 = released): Cup_top_1216_phases_21hz, deleted from 118 on
+    # 2026-12-20, copy on the Hub as ShiroAkiyama/cup_top_1216_phases_21hz. The two-state v2 dataset has no phase 2/3.
     python tools/gelsight_visualize/z_stats.py --root $R --raw $RAW --cache /tmp/gel_z_raw \
         --out /tmp/gel_z_raw/summary.json --source raw --workers 16
     PYTHONPATH=src python tools/gelsight_visualize/modality_probe.py --root $R --cache /tmp/gel_z_raw \

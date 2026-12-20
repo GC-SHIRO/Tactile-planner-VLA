@@ -2,10 +2,10 @@
 
 本文按顺序走一遍完整流程：每一步做什么、用什么命令、做完怎么检查。参数细节和设计原因不在这里重复，见：
 
-- [README.md](../README.md)：Pi05 环境、转换、训练、服务、真机客户端的完整参数
+- [README.md](../../README.md)：Pi05 环境、转换、训练、服务、真机客户端的完整参数
 - [planner_training.md](planner_training.md)：planner 训练的细节
 - [fold_box_plan.md](fold_box_plan.md)：方案和设计原因
-- [tools/subtask_annotator/README.md](../tools/subtask_annotator/README.md)：标注工具
+- [tools/subtask_annotator/README.md](../../tools/subtask_annotator/README.md)：标注工具
 
 ## 0. 总览
 
@@ -89,7 +89,7 @@ python scripts/xtrainer/convert_raw_to_lerobot_turbo.py \
 
 ### 3.1 子任务清单
 
-[tools/subtask_annotator/subtasks.yaml](../tools/subtask_annotator/subtasks.yaml) 定义 0–8 号子任务（`text` 和完成状态 `end_state`）。**`text` 就是 VLA 的 task 文本，也是 planner 的输出，三处必须逐字一致，开始标注后不要再改。**
+[tools/subtask_annotator/subtasks.yaml](../../tools/subtask_annotator/subtasks.yaml) 定义 0–8 号子任务（`text` 和完成状态 `end_state`）。**`text` 就是 VLA 的 task 文本，也是 planner 的输出，三处必须逐字一致，开始标注后不要再改。**
 
 ### 3.2 标注网站（118）
 
@@ -154,7 +154,7 @@ rsync -a dell211@192.168.20.107:/Volume/outputs/pi05_box_lora_3epoch/checkpoints
 
 ## 6. VLM planner 训练（Qwen3.5-4B LoRA，.20）
 
-planner 的全部设置（相机、间隔 1.5 s、历史 3、允许的子任务 0–7、system prompt）都在 [tools/planner/planner_prompt.yaml](../tools/planner/planner_prompt.yaml)。训练数据、评估和部署都读这一个文件，改了就要重新生成数据并重训。
+planner 的全部设置（相机、间隔 1.5 s、历史 3、允许的子任务 0–7、system prompt）都在 [tools/planner/planner_prompt.yaml](../../tools/planner/planner_prompt.yaml)。训练数据、评估和部署都读这一个文件，改了就要重新生成数据并重训。
 
 .20 只需要数据集的 meta、data 和 top 视频，从 118 拷过来的命令见 [planner_training.md](planner_training.md) 第 4 节。
 
