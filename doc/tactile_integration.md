@@ -116,7 +116,7 @@ GelSight 必须按录制帧对齐采样：每个控制帧一份。原始录制�
 
 训练时 dataloader 堆出 `[B,T,...]` 的窗口，再由策略按 `tactile.json` 放进唯一的手指槽。episode 开头不够 T 帧时，`delta_window` 会把下标夹到 episode 起点，也就是重复最早一帧，并给出 `observation.tactile.gelsight_is_pad`。这是时间填充，不改 `coverage_mask`，读出模块也不用 `_is_pad`，保证训练和推理一致。
 
-推理不走数据集。真机客户端在 21 Hz 控制循环里取 GelSight 的最新一帧，用与转换相同的标记点编码算出 `(63, 3)`，push 进长度 T 的环形缓冲（每个控制帧一次，不按 GelSight 原生帧率），执行动作块期间也持续 push。标记点跟踪在客户端逐帧累积。每次请求带上 `[T, 63, 3]` 窗口，以及两张当前图像和 7 维状态。编码发生在策略服务上，和一次 `predict_action_chunk` 放在一起，不放进 21 Hz 的动作播放循环。
+推理不走数据集。真机客户端在 21 Hz 控制循环里取 GelSight 的最新一帧，用与转换相同的标记点编码算出 `(63, 3)`，push 进长度 T 的环形缓冲（每个控制帧一次，不按 GelSight 原生帧率），执行动作块期间也持续 push。跟踪方式与派生数据集一致：参考帧是这一轮开头那一帧，之后每帧从参考帧一步跟踪（逐帧累积要等转换端也改了才能换）。每次请求带上 `[T, 63, 3]` 窗口，以及两张当前图像和 7 维状态。编码发生在策略服务上，和一次 `predict_action_chunk` 放在一起，不放进 21 Hz 的动作播放循环。
 
 `AddBatchDimensionProcessorStep` 只给 state 和图像加 batch 维，不会处理 GelSight。约定由 `PI05Policy` 统一处理：GelSight 输入是 4 维 `[B,T,63,3]` 时按已带 batch 处理，3 维时补上 batch 维；然后插入手指维 `F=1`，Z-only 接法只取第 3 个通道。
 
@@ -281,7 +281,7 @@ X-Trainer 这一版的策略配置写明 7 维状态和动作、两路相机。�
 
 ### 任务 6：策略服务和真机
 
-改以下文件。GelSight 读取和标记点编码放到新文件 `deploy/xtrainer/real/hardware/tactile.py`：按采集端的方式打开 V4L2 摄像头（MJPG，裁 1/7，缩放到 320×240），上电后在无接触时采参考帧，之后每个控制帧取最新一帧、逐帧跟踪、输出 `(63, 3)`。
+改以下文件。GelSight 读取和标记点编码放到新文件 `deploy/xtrainer/real/hardware/tactile.py`：按采集端的方式打开 V4L2 摄像头（MJPG，裁 1/7，缩放到 320×240），每一轮开始时（复位姿态之后、夹爪张开无接触）采参考帧，之后每个控制帧取最新一帧、从参考帧一步跟踪、输出 `(63, 3)`。
 
 - `deploy/xtrainer/pi05_policy.py`
 - `deploy/xtrainer/real/constants.py`
@@ -303,6 +303,33 @@ X-Trainer 这一版的策略配置写明 7 维状态和动作、两路相机。�
 `run_real_planner.py` 通过 `import run_real as rr` 复用了 `policy_images`、`build_environment`、`_validate_server_metadata`、`run_control_loop`，改完 `run_real.py` 后它不能再按 14 维、三相机工作。这一版不支持 planner 闭环：在 `run_real_planner.py` 入口加一个显式报错，说明它不适用于左臂触觉版本。这是它唯一的改动，planner 逻辑不改。
 
 完成标准：服务对一条任务 0 的窗口返回有限的 7 维动作块（RTC 开关两种情况都要测）。
+
+已完成：
+
+- `deploy/xtrainer/real/hardware/tactile.py`：
+  - `GelSightCamera` 照采集端（X-Trainer-Data-tui，Cup_top_1216 录制时的版本）读 Mini：MJPG 原始 JPEG 按 1/4 解码，四边各裁 1/7，缩放到 320×240，再按质量 95 做一次 JPEG 编解码，因为训练信号是从采集端存下的 JPEG 算的。这些在读取线程里做，控制循环只拿处理好的最新一帧；帧超过 0.5 s 没更新或读取线程出错就报错。
+  - `TactileWindow` 用共用的标记点编码，参考帧为这一轮第一帧，从参考帧一步跟踪，`to_stored` 换成存储单位，环形缓冲长度等于训练窗口，不满时重复最早一帧。任何点丢失直接报错。
+- `environment.py` 只连左臂、左夹爪、`top`、`left_wrist` 和可选的 GelSight，状态和动作 7 维。每个控制步只编码一帧 GelSight：`get_observation` 编码一帧（返回的窗口以这一步结尾），同一步之后的 `apply_action` 不再编码；执行动作块、没有观测的步由 `apply_action` 编码。`start_tactile_episode()` 取参考帧。新增 `hold()`：只读关节和夹爪、不读相机和 GelSight，`rtc_runner` 收尾时用它停住，避免传感器出错时停不下来。
+- `rtc_runner.py` 的关节和夹爪下标改成左臂（0–5、6）。
+- `pi05_policy.py`：7 维、两路相机；触觉检查点要求 payload 带 `tactile.gelsight`，float32 `[16, 63, 3]`，缺失、形状、类型或非有限值都拒绝；不带触觉的检查点收到触觉也拒绝。`metadata` 带 `cameras` 和 `tactile`（窗口、点数、通道），`reset_pose` 是 `XTRAINER_LEFT_RESET_POSE`。加载时就检查模型包并加载编码器。`serve_policy.py --tactile-bundle`（或 `deploy.yaml` 的 `policy.tactile_bundle`）覆盖检查点里记录的训练机路径，两个 sha256 照样核对。warmup 用全零窗口只走形状。
+- `run_real.py`：去掉右臂、右手相机和 `--rotate-right-wrist`；按服务端 `metadata.tactile` 决定是否打开 GelSight（`--gelsight-device`，默认唯一一台 Mini；`--gelsight-jpeg-quality`；`--tactile-contract`）。复位姿态之后取参考帧，再开始推理。服务端要触觉而环境没有 GelSight 时，在使能机械臂之前报错。
+- `serve_mock_policy.py --tactile-window 16` 模拟触觉检查点；`check_real_hardware.py` 改成左臂，`--gelsight` 检查点阵和编码耗时；`run_real_planner.py` 入口显式报错。
+- 在 118 上核对：
+  - 用原始 JPEG 回放 episode 0 和 47（共 1,501 帧），真机端每一步的 16 帧窗口与派生数据集逐位相同。编码每帧中位 4.9 ms，读取线程处理每帧约 13 ms（不占控制循环）。
+  - 用 `pi05_base` 加新读出模块存了一个触觉检查点，经 `PI05XTrainerPolicy` 在 CPU 上服务：真实数据集的一帧和窗口返回 `(50, 7)` 有限动作；RTC 打开时第二块带前缀也是有限的 `(50, 7)`；把窗口清零动作最多变 0.42；缺触觉和窗口长度不对都被拒绝。
+  - `run_real.run` 用真实环境类（模拟硬件、真实触觉窗口、合成点阵图）对接触觉模拟服务端跑通 10 步，服务端收到的窗口逐位等于客户端算的。
+- 独立审查后修了：
+  - 参考帧之前等夹爪真正张开：夹爪指令不阻塞，复位后立刻取参考帧可能还夹着东西或胶面还在回弹。现在等左夹爪读数到复位姿态的开度并稳定，再等 1 s 才取；超时报错。触觉检查点的 `reset_pose` 缺失或夹爪没张开（< 0.9）时直接拒绝。
+  - 参考帧本身作为第 0 帧放进窗口（编码后正好全零），第一次观测的窗口是 16 份全零，和每条训练 episode 的第一行完全相同。
+  - `check_real_hardware.py --gelsight` 检查完点阵就关掉 GelSight，后面的关节和夹爪测试不再编码，夹紧时丢点不会打断复原。
+  - GelSight 打开失败时释放摄像头；读取线程没停下时不强行释放；`--gelsight-jpeg-quality` 范围检查。触觉模拟服务端也给出左臂 `reset_pose`。
+- 上机前对照采集端（X-Trainer-Data-tui，`dobot_settings.ini` 与 `collector.py`）核对过接口：
+  - GelSight：同样按 V4L2 名称找 Mini、MJPG、`BUFFERSIZE 1`、`CONVERT_RGB 0`、预热 10 帧、1/4 解码；裁边用 ini 里的 `border = 0.142857`（不是 1/7：820×616 时裁 87 行，1/7 会裁 88 行），缩放到 320×240，q95 JPEG，不旋转不裁剪。
+  - RealSense：序列号 top `409122273405`、left `412622272997`，640×480。top 先裁 20% 再转 180° 与采集端的先转再裁逐像素相同（已实测）。采集端以 90 fps 开彩色流（同时开深度），`run_real.py` 和 `check_real_hardware.py` 的 `--camera-fps` 默认值从 30 改成 90，曝光上限与录制一致。
+  - 没对齐、影响小：RGB 相机录制时存成 q95 JPEG 再转 h264，真机端没做这一步 JPEG 编解码。
+  - `test_gelsight_runtime.py` 固定了这些默认值。
+- 复位姿态暂时保留采集端的初始姿态（-90, 0, -90, 0, 90, 90 度）。数据集里各条 episode 实际从约 [-1.52, -0.50, -0.78, -0.34, 1.53, 2.07] rad 开始，改进放到第 8 节，和锁轴一起做。
+- 没做：GelSight 当时没接在 118 上，真实摄像头读取没有上机测；以后接上先跑 `check_real_hardware.py --execute --gelsight`。两个原始数据转换脚本支持单臂格式放到第 8 节。
 
 ### 任务 7：测试
 
@@ -328,3 +355,28 @@ X-Trainer 这一版的策略配置写明 7 维状态和动作、两路相机。�
 任务 0 已经定下点阵、信号定义和参考帧，手指槽、朝向和四键标定也已写进 `tactile.json` 草稿并用数据核对过，Z 的基线、死区、量程和坏角偏置也已统计写入，模型包和模态也已定下（`lingbot-touch-tiny`，`magnetic` + `xyz`），剩下的只有滑移段的跟踪。用 GelSight SDK 深度图走 `visuotactile` 的设想记在 `doc/gelsight_depth_route.md`，主线不等它。代码可以从任务 1、2 同时开始，任务 3 依赖 2，任务 4、5 依赖 0 和 3，任务 6 依赖 5 的检查点字段，任务 7 跟着每一项写。
 
 GelSight 的读取方式已由采集端确定（V4L2 摄像头，见第 5 节），不需要等 SDK。标记点编码是转换和真机共用的同一份代码；它在 42 Hz 下逐帧跟踪的版本，要在任务 4 之前写好并用可视化工具核对。
+
+## 8. 下一部分
+
+### 8.1 复位姿态和锁轴
+
+这一版保留现在的 `XTRAINER_LEFT_RESET_POSE`（采集端初始姿态），先上机跑通。之后要做：
+
+- 复位姿态改到数据集 episode 开头的分布（约 [-1.52, -0.50, -0.78, -0.34, 1.53, 2.07] rad），需要在真机上确认路径安全。
+- 锁轴：采集时关节 1 到 5 锁定（`axis_lock.json`），只有关节 6 和夹爪在动。真机推理是否同样锁住关节 1 到 5（只执行关节 6 和夹爪，或者对 1 到 5 的动作限幅），和复位姿态一起定。
+- 两项都改 `constants.py`、`run_real.py`、`environment.py`，以及对应的测试；服务端 `metadata.reset_pose` 跟着变。
+
+### 8.2 转换脚本支持单臂格式（任务 4 剩余）
+
+两个原始数据转换脚本支持单臂格式 `xtrainer-single-arm-gelsight/1`：7 维、`top` 和 `left_wrist` 两路相机，GelSight 从原始 JPEG 直接算 `observation.tactile.gelsight`（复用 `gelsight_markers.py`，和 `add_tactile_to_dataset.py` 同一套逐帧规则），按偶数帧降到 21 Hz。远端 `~/Gelsight/convert/convert_screw_to_lerobot.py` 能读这个格式，但不在本仓库，并且把 GelSight 写成视频，只作参考。完成标准：对 Cup_top_1216 的原始数据转换一遍，结果与 `Cup_top_1216_phases_21hz_tactile` 的动作、状态和触觉逐帧相同（阶段标签除外）。
+
+### 8.3 Planner 兼容（待商议）
+
+这一版 `run_real_planner.py` 入口直接报错。要让 Qwen planner 和左臂触觉版 Pi05 一起闭环，需要先商定：
+
+- planner 看哪些输入：是否也看 GelSight（RGB、标记点编码或不看），以及相机从三路变两路后的提示词；
+- 子任务和阶段：`subtasks.yaml` 与数据集 `phase_index` 的对应关系，切换子任务时触觉窗口和参考帧是否重置；
+- `run_real_planner.py` 怎样复用新的 `run_real.py`（7 维、两路相机、触觉窗口、复位与等夹爪流程）；
+- 测试与真机验证方式。
+
+详情商议后再写成任务。

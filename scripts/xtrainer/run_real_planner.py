@@ -1,6 +1,8 @@
 #!/usr/bin/env python
 """Interactive X-trainer run: Pi05 executes, the VLM planner picks the subtask.
 
+NOT SUPPORTED in the left-arm tactile version: ``main()`` refuses to start (see ``UNSUPPORTED``).
+
 A terminal session around run_real.py. Connect once, then start / stop / reset episodes from
 the prompt. Every ``interval_s`` the planner looks at the cameras (the same cropped and flipped
 images Pi05 gets) and the reply is shown as it arrives. A new instruction replaces the task
@@ -605,7 +607,15 @@ def save_jpeg(image: np.ndarray, path: Path) -> None:
     Image.fromarray(image).save(path, quality=90)
 
 
+UNSUPPORTED = (
+    "run_real_planner.py does not support the left-arm tactile version: run_real.py now drives the left arm "
+    "only (7-dim state, top + left_wrist cameras, optional GelSight) and this planner loop still expects the "
+    "dual-arm robot. Use run_real.py; see doc/tactile_integration.md, task 6."
+)
+
+
 def main() -> None:
+    raise SystemExit(UNSUPPORTED)
     args = parse_args()
     try:
         asyncio.run(App(args).run())

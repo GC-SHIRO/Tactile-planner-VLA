@@ -22,8 +22,11 @@ async def serve(args):
     if not checkpoint.is_absolute():
         checkpoint = ROOT / checkpoint
     count = args.actions_per_chunk if args.actions_per_chunk is not None else policy["actions_per_chunk"]
+    tactile_bundle = args.tactile_bundle or policy.get("tactile_bundle")
+    if tactile_bundle and not Path(tactile_bundle).is_absolute():
+        tactile_bundle = ROOT / tactile_bundle
     adapter = PI05XTrainerPolicy(checkpoint, args.device or policy["device"], count, rtc=policy.get("rtc"),
-                                 base_model=args.base_model)
+                                 base_model=args.base_model, tactile_bundle=tactile_bundle)
     server = XTrainerWebSocketPolicyServer(
         adapter, host=args.host or network["host"],
         port=args.port if args.port is not None else network["port"],
@@ -42,6 +45,8 @@ def main():
     parser.add_argument("--config", default=str(ROOT / "configs/xtrainer/deploy.yaml"))
     parser.add_argument("--checkpoint", "--model-path")
     parser.add_argument("--base-model", help="Pi05 base for a LoRA checkpoint (default: the path recorded in adapter_config.json)")
+    parser.add_argument("--tactile-bundle", help="LingBot-Touch bundle for a touch checkpoint (default: the "
+                        "path recorded at training time; both sha256 values are always checked)")
     parser.add_argument("--device")
     parser.add_argument("--host")
     parser.add_argument("--port", type=int)

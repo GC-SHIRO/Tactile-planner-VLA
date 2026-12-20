@@ -18,29 +18,47 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from deploy.xtrainer.real.constants import XTRAINER_LEFT_RESET_POSE
 from deploy.xtrainer.websocket_policy_server import XTrainerWebSocketPolicyServer
 
-ACTION_DIM = 14
-CAMERA_NAMES = ("top", "left_wrist", "right_wrist")
+ACTION_DIM = 7
+CAMERA_NAMES = ("top", "left_wrist")
+TACTILE_POINTS = 63
 
 
 class HoldCurrentMockPolicy:
-    """Repeat the observed state as an action chunk without loading a model."""
+    """Repeat the observed state as an action chunk without loading a model.
 
-    def __init__(self, *, chunk_size: int = 32) -> None:
+    With ``tactile_window`` > 0 it advertises and checks the GelSight window like a touch checkpoint.
+    """
+
+    def __init__(self, *, chunk_size: int = 32, tactile_window: int = 0) -> None:
         if chunk_size <= 0:
             raise ValueError("chunk_size must be positive")
+        if tactile_window < 0:
+            raise ValueError("tactile_window must be non-negative")
         self.chunk_size = chunk_size
+        self.tactile_window = tactile_window
+        self.last_tactile: np.ndarray | None = None
 
     def metadata(self) -> dict[str, Any]:
-        return {
+        tactile = ({"key": "gelsight", "window": self.tactile_window, "points": TACTILE_POINTS,
+                    "channels": ["dx_mm", "dy_mm", "Z"]} if self.tactile_window else None)
+        metadata = {
             "model_type": "pi05",
             "schema_version": 1,
             "action_dim": ACTION_DIM,
             "state_dim": ACTION_DIM,
             "chunk_size": self.chunk_size,
+            "cameras": list(CAMERA_NAMES),
+            "tactile": tactile,
             "mock_policy": True,
         }
+        if self.tactile_window:
+            # run_real takes the GelSight reference at the reset pose (gripper open), so a touch mock
+            # advertises it like the real server; the plain mock still leaves the arm where it is.
+            metadata["reset_pose"] = list(XTRAINER_LEFT_RESET_POSE)
+        return metadata
 
     def reset(self) -> None:
         return None
@@ -62,9 +80,24 @@ class HoldCurrentMockPolicy:
             if image.ndim != 3 or image.shape[2] != 3:
                 raise ValueError(f"image '{name}' must have shape (H, W, 3), got {image.shape}")
 
+        if set(images) != set(CAMERA_NAMES):
+            raise ValueError(f"images must be exactly {list(CAMERA_NAMES)}, got {sorted(images)}")
+
         task = payload.get("task")
         if not isinstance(task, str) or not task:
             raise ValueError("payload is missing a non-empty string 'task'")
+
+        tactile = payload.get("tactile")
+        if self.tactile_window:
+            values = np.asarray((tactile or {}).get("gelsight"))
+            if values.dtype != np.float32 or values.shape != (self.tactile_window, TACTILE_POINTS, 3):
+                raise ValueError(f"tactile.gelsight must be float32 [{self.tactile_window}, {TACTILE_POINTS}, 3], "
+                                 f"got {values.dtype} {list(values.shape)}")
+            if not np.all(np.isfinite(values)):
+                raise ValueError("tactile.gelsight contains non-finite values")
+            self.last_tactile = values
+        elif tactile is not None:
+            raise ValueError("this mock policy has no touch; do not send tactile")
 
         actions = np.repeat(state[None, :], self.chunk_size, axis=0)
         return {"action": actions}
@@ -75,6 +108,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--chunk-size", type=int, default=32)
+    parser.add_argument("--tactile-window", type=int, default=0,
+                        help="Advertise and check a GelSight window of this many frames (0: no touch). "
+                             "Also advertises the left reset pose: run_real moves the arm there first")
     parser.add_argument("--max-payload-mb", type=int, default=64)
     return parser.parse_args(argv)
 
@@ -85,7 +121,7 @@ async def _serve(args: argparse.Namespace) -> None:
     if args.max_payload_mb <= 0:
         raise ValueError("max_payload_mb must be positive")
 
-    policy = HoldCurrentMockPolicy(chunk_size=args.chunk_size)
+    policy = HoldCurrentMockPolicy(chunk_size=args.chunk_size, tactile_window=args.tactile_window)
     server = XTrainerWebSocketPolicyServer(
         policy,
         host=args.host,

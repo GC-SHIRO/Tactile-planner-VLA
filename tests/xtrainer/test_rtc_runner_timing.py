@@ -28,7 +28,7 @@ def test_rtc_switch_preserves_action_sequence_when_control_ticks_overrun(observa
         class Environment:
             def get_observation(self):
                 now[0] += observation_delay
-                return {"state": np.zeros(14)}
+                return {"state": np.zeros(7)}
 
             def apply_action(self, action, *, pace):
                 sent.append(np.asarray(action).copy())
@@ -44,7 +44,7 @@ def test_rtc_switch_preserves_action_sequence_when_control_ticks_overrun(observa
                     await asyncio.sleep(0)
                 prefix = payload.get("prev_chunk_left_over")
                 start = 0 if prefix is None else int(prefix[0, 0])
-                actions = np.repeat(np.arange(start, start + 50)[:, None], 14, axis=1)
+                actions = np.repeat(np.arange(start, start + 50)[:, None], 7, axis=1)
                 return {"action": actions, "model_action": actions}
 
         class Log:
@@ -86,12 +86,10 @@ def test_rtc_switch_preserves_action_sequence_when_control_ticks_overrun(observa
 @pytest.mark.parametrize("binary_gripper", [False, True])
 def test_ema_uses_applied_target_and_preserves_binary_gripper(ema_enabled, binary_gripper):
     async def scenario():
-        initial = np.full(14, 0.2)
-        raw = np.full((3, 14), 1.0)
+        initial = np.full(7, 0.2)  # left arm: joints 0-5, gripper 6
+        raw = np.full((3, 7), 1.0)
         raw[1, :6] = -1.0
-        raw[1, 7:13] = -1.0
         raw[:, 6] = [0.4, 0.9, 0.8]
-        raw[:, 13] = [0.9, 0.8, 0.7]
         sent, events = [], []
 
         class Environment:
@@ -113,7 +111,7 @@ def test_ema_uses_applied_target_and_preserves_binary_gripper(ema_enabled, binar
 
         def binary(action, previous):
             result = action.copy()
-            result[[6, 13]] = 0.1
+            result[[6]] = 0.1
             return result
 
         await execute_chunks(
@@ -125,19 +123,20 @@ def test_ema_uses_applied_target_and_preserves_binary_gripper(ema_enabled, binar
             log=Log(), clock=lambda: 0, sleep=asyncio.sleep, ema_enabled=ema_enabled,
         )
         filtered = np.array([event["filtered_action"] for event in events])
-        joints = np.r_[0:6, 7:13]
+        joints = np.r_[0:6]
         if ema_enabled:
             # Step 1 starts from hardware-clamped 0.3, not the previous EMA target 0.4.
-            np.testing.assert_allclose(filtered[:, joints], np.repeat([[0.4], [-0.025], [0.23125]], 12, axis=1))
+            np.testing.assert_allclose(filtered[:, joints], np.repeat([[0.4], [-0.025], [0.23125]], 6, axis=1))
         else:
             np.testing.assert_array_equal(filtered[:, joints], raw[:, joints])
         if binary_gripper:
-            np.testing.assert_allclose(filtered[:, [6, 13]], 0.1)
+            np.testing.assert_allclose(filtered[:, 6], 0.1)
         elif ema_enabled:
-            np.testing.assert_allclose(filtered[:, [6, 13]], [[0.3, 0.9], [0.9, 0.8], [0.8, 0.5]])
-            assert events[0]["gripper_ema_jump"] == [False, True]
+            np.testing.assert_allclose(filtered[:, 6], [0.3, 0.9, 0.8])
+            assert events[0]["gripper_ema_jump"] == [False]
+            assert events[1]["gripper_ema_jump"] == [True]
         else:
-            np.testing.assert_array_equal(filtered[:, [6, 13]], raw[:, [6, 13]])
+            np.testing.assert_array_equal(filtered[:, 6], raw[:, 6])
         np.testing.assert_array_equal(raw[:, 0], [1, -1, 1])
 
     asyncio.run(scenario())
@@ -149,3 +148,31 @@ def test_ema_uses_applied_target_and_preserves_binary_gripper(ema_enabled, binar
 def test_invalid_ema_parameters(values):
     with pytest.raises(ValueError):
         _module.validate_ema_config(*values)
+
+
+def test_stop_holds_the_measured_state_without_reading_sensors():
+    """After the last action, the runner holds through environment.hold(), not get_observation()."""
+    calls = []
+
+    class Environment:
+        def get_observation(self):
+            calls.append("observation")
+            return {"state": np.zeros(7)}
+
+        def apply_action(self, action, *, pace):
+            calls.append("action")
+            return np.asarray(action)
+
+        def hold(self):
+            calls.append("hold")
+
+    class Policy:
+        async def infer(self, payload):
+            return {"action": np.zeros((2, 7))}
+
+    asyncio.run(execute_chunks(
+        Policy(), Environment(), payload_fn=dict, extract_fn=lambda result, horizon: result["action"],
+        rate_limit_fn=lambda action, previous, limit: action, gripper_fn=None, state_key="state",
+        action_horizon=2, control_hz=100, max_steps=2, timeout=5, max_delta=0, log=None,
+        clock=lambda: 0, sleep=asyncio.sleep))
+    assert calls == ["observation", "action", "action", "hold"]

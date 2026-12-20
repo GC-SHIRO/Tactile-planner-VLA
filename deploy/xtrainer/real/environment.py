@@ -1,7 +1,15 @@
-"""X-trainer real-robot environment adapter.
+"""X-trainer real-robot environment adapter (left arm, two cameras, optional GelSight).
 
 This layer owns real-hardware safety checks and resource cleanup. It deliberately
 stays outside LeRobot's global Robot factory for the first deployment version.
+
+State and action are 7-dim: left joints 1-6 (rad) and the left gripper (0-1), the layout of
+doc/tactile_integration.md section 1. The right arm is not connected.
+
+With a GelSight sensor, exactly one tactile frame is encoded per control step, like one dataset
+row per recorded step: ``get_observation`` encodes the newest frame (so the window it returns ends
+at this step), and ``apply_action`` encodes one only if no observation was taken since the last
+action. The window starts at ``start_tactile_episode`` (reference = that frame).
 """
 
 from __future__ import annotations
@@ -23,8 +31,11 @@ STATE_KEY = "observation.state"
 TASK_KEY = "task"
 TOP_IMAGE_KEY = "observation.images.top"
 LEFT_WRIST_IMAGE_KEY = "observation.images.left_wrist"
-RIGHT_WRIST_IMAGE_KEY = "observation.images.right_wrist"
-IMAGE_KEYS = (TOP_IMAGE_KEY, LEFT_WRIST_IMAGE_KEY, RIGHT_WRIST_IMAGE_KEY)
+TACTILE_KEY = "observation.tactile.gelsight"
+IMAGE_KEYS = (TOP_IMAGE_KEY, LEFT_WRIST_IMAGE_KEY)
+ACTION_DIM = 7
+JOINT_INDICES = slice(0, 6)
+GRIPPER_INDEX = 6
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -48,17 +59,18 @@ class XTrainerRealEnvironment:
     """Adapter exposing reset/get_observation/apply_action/close for X-trainer."""
 
     left_arm: Any
-    right_arm: Any
     left_gripper: Any
-    right_gripper: Any
     cameras: dict[str, Any]
     task: str
     safety: XTrainerSafetyConfig = field(default_factory=XTrainerSafetyConfig)
+    tactile: Any | None = None  # GelSightTactileSensor; None for a checkpoint without touch
     control_hz: float = DEFAULT_CONTROL_HZ
     sleep_fn: Any = time.sleep
     _last_state: np.ndarray | None = field(default=None, init=False, repr=False)
     _closed: bool = field(default=False, init=False, repr=False)
     _enabled_arms: list[Any] = field(default_factory=list, init=False, repr=False)
+    _tactile_step_done: bool = field(default=False, init=False, repr=False)
+    _holding: bool = field(default=False, init=False, repr=False)
 
     last_observation_timing_ms: dict[str, float] = field(default_factory=dict, init=False)
     last_action_timing_ms: dict[str, float] = field(default_factory=dict, init=False)
@@ -85,10 +97,56 @@ class XTrainerRealEnvironment:
         self.last_observation_timing_ms = {}
         state = self._read_state()
         camera_observations = self._read_images()
+        observation = {STATE_KEY: state, **camera_observations, TASK_KEY: self.task}
+        if self.tactile is not None and self.tactile.started:
+            if not self._tactile_step_done:
+                self._timed(self.last_observation_timing_ms, "gelsight", self.tactile.step)
+                self._tactile_step_done = True
+            observation[TACTILE_KEY] = self.tactile.values()
         self._last_state = state.copy()
         self.last_observation_timing_ms["total"] = (time.perf_counter() - started) * 1000
         _LOGGER.info("Observation stages ms: %s", {k: round(v, 2) for k, v in self.last_observation_timing_ms.items()})
-        return {STATE_KEY: state, **camera_observations, TASK_KEY: self.task}
+        return observation
+
+    def hold(self) -> np.ndarray:
+        """Command the measured state (no cameras, no GelSight), e.g. when stopping after an error."""
+        self.last_observation_timing_ms = {}
+        state = self._read_state()
+        self._last_state = state.copy()
+        self._holding = True
+        try:
+            return self.apply_action(state, pace=False)
+        finally:
+            self._holding = False
+
+    def start_tactile_episode(self) -> None:
+        """Take the current GelSight frame as this episode's reference (gripper open, no contact)."""
+        if self.tactile is None:
+            raise RuntimeError("No GelSight sensor configured")
+        self.tactile.start_episode()
+        # The reference itself is this control step's frame (frame 0 of a training episode).
+        self._tactile_step_done = True
+
+    def wait_gripper_settled(self, target: float, *, tolerance: float = 0.05, settle_s: float = 1.0,
+                             timeout_s: float = 5.0, poll_s: float = 0.05, clock: Any = time.monotonic) -> float:
+        """Wait until the left gripper reads ``target`` (and stays there), then ``settle_s`` more.
+
+        Used before the GelSight reference: gripper writes do not block, so right after the reset
+        ramp the fingers (and the gel) may still be moving or touching the object.
+        """
+        deadline = clock() + timeout_s
+        previous = None
+        while True:
+            value = float(self.left_gripper.read())
+            if abs(value - target) <= tolerance and previous is not None and abs(value - previous) <= 0.01:
+                break
+            if clock() > deadline:
+                raise RuntimeError(f"Left gripper reads {value:.3f}, expected {target:.3f} before the GelSight "
+                                   "reference; release the object and retry")
+            previous = value
+            self.sleep_fn(poll_s)
+        self.sleep_fn(settle_s)
+        return value
 
     def apply_action(self, action: Any, *, pace: bool = True) -> np.ndarray:
         """Validate, limit, and send one action.
@@ -109,10 +167,9 @@ class XTrainerRealEnvironment:
         if self._action_workers is None:
             self._action_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="xtrainer-action")
         operations = [
-            ("left_arm", self.left_arm.move_joints, limited[:6]),
-            ("right_arm", self.right_arm.move_joints, limited[7:13]),
-            ("left_gripper", self._write_gripper_if_needed, self.left_gripper, limited[6], self._last_state[6]),
-            ("right_gripper", self._write_gripper_if_needed, self.right_gripper, limited[13], self._last_state[13]),
+            ("left_arm", self.left_arm.move_joints, limited[JOINT_INDICES]),
+            ("left_gripper", self._write_gripper_if_needed, self.left_gripper, limited[GRIPPER_INDEX],
+             self._last_state[GRIPPER_INDEX]),
         ]
         futures = []
         try:
@@ -123,6 +180,11 @@ class XTrainerRealEnvironment:
             wait(futures)
         for future in futures:
             future.result()
+        if self.tactile is not None and self.tactile.started and not self._holding:
+            # One tactile frame per control step: this step's observation already encoded one.
+            if not self._tactile_step_done:
+                self._timed(timings, "gelsight", self.tactile.step)
+            self._tactile_step_done = False
         timings["total"] = (time.perf_counter() - started) * 1000
         self.last_action_timing_ms = timings
         self._timing_action_count += 1
@@ -135,7 +197,7 @@ class XTrainerRealEnvironment:
         return limited
 
     def enable_arms(self) -> None:
-        """Enable both arms as one fail-closed operation.
+        """Enable the left arm as one fail-closed operation.
 
         Connecting the environment never enables motion by itself. The real
         runner must call this method only after an explicit execute decision.
@@ -145,7 +207,7 @@ class XTrainerRealEnvironment:
             return
         enabled: list[Any] = []
         try:
-            for arm in (self.left_arm, self.right_arm):
+            for arm in (self.left_arm,):
                 enable = getattr(arm, "enable", None)
                 if not callable(enable):
                     raise TypeError("X-trainer arm does not provide enable()")
@@ -174,10 +236,9 @@ class XTrainerRealEnvironment:
         self.disable_arms()
         for resource in [
             *self.cameras.values(),
+            *([self.tactile] if self.tactile is not None else []),
             self.left_gripper,
-            self.right_gripper,
             self.left_arm,
-            self.right_arm,
         ]:
             self._close_resource(resource)
 
@@ -185,10 +246,9 @@ class XTrainerRealEnvironment:
         opened: list[Any] = []
         resources = [
             self.left_arm,
-            self.right_arm,
             self.left_gripper,
-            self.right_gripper,
             *self.cameras.values(),
+            *([self.tactile] if self.tactile is not None else []),
         ]
         try:
             for resource in resources:
@@ -223,14 +283,10 @@ class XTrainerRealEnvironment:
 
     def _read_state(self) -> np.ndarray:
         left = np.asarray(self._timed(self.last_observation_timing_ms, "left_GetAngle", self.left_arm.read_joints), dtype=np.float64)
-        right = np.asarray(self._timed(self.last_observation_timing_ms, "right_GetAngle", self.right_arm.read_joints), dtype=np.float64)
         if left.shape != (6,):
             raise ValueError(f"left arm state must have shape (6,), got {left.shape}")
-        if right.shape != (6,):
-            raise ValueError(f"right arm state must have shape (6,), got {right.shape}")
         left_gripper = float(self._timed(self.last_observation_timing_ms, "left_gripper_read", self.left_gripper.read))
-        right_gripper = float(self._timed(self.last_observation_timing_ms, "right_gripper_read", self.right_gripper.read))
-        state = np.concatenate([left, [left_gripper], right, [right_gripper]]).astype(np.float32)
+        state = np.concatenate([left, [left_gripper]]).astype(np.float32)
         if not np.all(np.isfinite(state)):
             raise ValueError("X-trainer state contains NaN or Inf")
         return state
@@ -245,8 +301,8 @@ class XTrainerRealEnvironment:
 
     def _validate_action(self, action: Any) -> np.ndarray:
         array = np.asarray(action, dtype=np.float64)
-        if array.shape != (14,):
-            raise ValueError(f"X-trainer action must have shape (14,), got {array.shape}")
+        if array.shape != (ACTION_DIM,):
+            raise ValueError(f"X-trainer action must have shape ({ACTION_DIM},), got {array.shape}")
         if self.safety.require_finite_actions and not np.all(np.isfinite(array)):
             raise ValueError("X-trainer action contains NaN or Inf")
         return array
@@ -256,13 +312,13 @@ class XTrainerRealEnvironment:
         joint_min, joint_max = self.safety.joint_position_limit_rad
         gripper_min, gripper_max = self.safety.gripper_limit
 
-        joint_indices = np.r_[0:6, 7:13]
+        joint_indices = np.r_[JOINT_INDICES]
         deltas = limited[joint_indices] - current_state[joint_indices]
         deltas = np.clip(deltas, -self.safety.max_joint_delta_rad, self.safety.max_joint_delta_rad)
         limited[joint_indices] = current_state[joint_indices] + deltas
         limited[joint_indices] = np.clip(limited[joint_indices], joint_min, joint_max)
 
-        for idx in (6, 13):
+        for idx in (GRIPPER_INDEX,):
             delta = float(np.clip(limited[idx] - current_state[idx], -self.safety.max_gripper_delta, self.safety.max_gripper_delta))
             limited[idx] = np.clip(current_state[idx] + delta, gripper_min, gripper_max)
         return limited.astype(np.float32)

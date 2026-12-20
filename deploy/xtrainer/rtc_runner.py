@@ -12,12 +12,19 @@ def validate_ema_config(joint_alpha, gripper_alpha, gripper_jump_threshold):
         raise ValueError("gripper_ema_jump_threshold must be finite and nonnegative")
 
 
+# Left arm only (doc/tactile_integration.md section 1): joints 0-5, gripper 6.
+JOINT_INDICES = np.r_[0:6]
+GRIPPER_INDICES = np.array([6])
+
+
 async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_limit_fn,
                          gripper_fn, state_key, action_horizon, control_hz, max_steps,
                          timeout, max_delta, log, clock, sleep, ema_enabled=True,
                          joint_ema_alpha=0.25, gripper_ema_alpha=0.5,
-                         gripper_ema_jump_threshold=0.4):
+                         gripper_ema_jump_threshold=0.4,
+                         joint_indices=JOINT_INDICES, gripper_indices=GRIPPER_INDICES):
     validate_ema_config(joint_ema_alpha, gripper_ema_alpha, gripper_ema_jump_threshold)
+    joint_indices, gripper_indices = np.asarray(joint_indices), np.asarray(gripper_indices)
     metadata = (getattr(policy, "metadata", None) or {}).get("policy", {})
     rtc = bool(metadata.get("rtc_enabled"))
     horizon = int(metadata["chunk_size"]) if rtc else action_horizon
@@ -26,8 +33,6 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
     logger.info("EMA enabled=%s joint_alpha=%.3f gripper_alpha=%.3f gripper_jump_threshold=%.3f binary_gripper=%s",
                 ema_enabled, joint_ema_alpha, gripper_ema_alpha, gripper_ema_jump_threshold,
                 gripper_fn is not None)
-    joint_indices = np.r_[0:6, 7:13]
-    gripper_indices = np.array([6, 13])
     period = 1 / control_hz
     pending = None
     last_sent = None
@@ -70,7 +75,7 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
                 logger.info("RTC result: elapsed_steps=%d executed_steps=%d alignment_steps=%d next_delay=%d", elapsed, consumed, consumed, delay)
                 if elapsed >= len(incoming):
                     raise RuntimeError("RTC prediction expired; stopping")
-                joints = np.r_[0:6, 7:13]
+                joints = joint_indices
                 seam_delta = None if last_sent is None else float(np.max(np.abs(incoming[consumed, joints] - last_sent[joints])))
                 revision_delta = float(np.max(np.abs(incoming[consumed, joints] - actions[index, joints]))) if index < len(actions) else None
                 logger.info("RTC seam: target_step_delta_rad=%s revised_next_target_delta_rad=%s", seam_delta, revision_delta)
@@ -102,7 +107,7 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
                 pending = asyncio.create_task(request(observation, model[index:].copy()))
             action = np.array(actions[index], dtype=np.float64, copy=True)
             previous = last_sent if last_sent is not None else initial_state
-            gripper_jump = np.zeros(2, dtype=bool)
+            gripper_jump = np.zeros(len(gripper_indices), dtype=bool)
             if ema_enabled:
                 # Only executed targets advance the filter. The model-space RTC
                 # prefix stays raw, and hardware-limited output anchors the next step.
@@ -144,5 +149,9 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
             pending.cancel()
             await asyncio.gather(pending, return_exceptions=True)
         if last_sent is not None:
-            observation = environment.get_observation()
-            environment.apply_action(observation[state_key], pace=False)
+            hold = getattr(environment, "hold", None)
+            if callable(hold):
+                hold()  # measured state only: a camera or GelSight failure must not block the stop
+            else:
+                observation = environment.get_observation()
+                environment.apply_action(observation[state_key], pace=False)

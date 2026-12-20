@@ -3,6 +3,9 @@ policy:
   checkpoint: outputs/train/xtrainer_pi05/checkpoints/last/pretrained_model
   device: cuda
   actions_per_chunk: 50
+  # LingBot-Touch bundle for a checkpoint trained with touch; null = the path recorded at training
+  # time. Relative paths are from the repo root. Both sha256 values in the checkpoint are checked.
+  tactile_bundle: null
   rtc:
     enabled: true
     mode: guided

@@ -187,3 +187,11 @@ def test_robot_task_follows_planner_and_reconnects(tmp_path, monkeypatch):
     asyncio.run(with_loop(app, body))
     assert seen[0] == INSTR[0]
     assert app.policy.connects == 2 and app.policy.resets == 2
+
+
+def test_entry_refuses_the_left_arm_version(monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(sys, "argv", ["run_real_planner.py", "--planner-only"])
+    with pytest.raises(SystemExit, match="left-arm tactile version"):
+        rp.main()

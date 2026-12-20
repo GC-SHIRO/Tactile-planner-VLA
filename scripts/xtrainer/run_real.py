@@ -1,5 +1,11 @@
 #!/usr/bin/env python
-"""Run a Pi05 policy on the X-trainer dual-arm robot."""
+"""Run a Pi05 policy on the X-trainer left arm (two cameras, optional GelSight Mini).
+
+The server metadata decides whether GelSight is used: a checkpoint trained with touch advertises
+its window and this client then opens the Mini, takes the reference frame after the startup reset
+pose (gripper open, nothing touching the gel), and sends the [window, 63, 3] tactile window with
+every request (doc/tactile_integration.md, task 6).
+"""
 
 # ruff: noqa: E402
 
@@ -27,8 +33,8 @@ from deploy.xtrainer.msgpack_numpy import PROTOCOL_VERSION, SCHEMA_VERSION
 from deploy.xtrainer.real import XTrainerRealEnvironment, XTrainerSafetyConfig
 from deploy.xtrainer.real.environment import (
     LEFT_WRIST_IMAGE_KEY,
-    RIGHT_WRIST_IMAGE_KEY,
     STATE_KEY,
+    TACTILE_KEY,
     TASK_KEY,
     TOP_IMAGE_KEY,
 )
@@ -39,14 +45,23 @@ from deploy.xtrainer.real.hardware.feetech import (
 )
 from deploy.xtrainer.real.hardware.realsense_camera import (
     LEFT_WRIST_CAMERA_SERIAL,
-    RIGHT_WRIST_CAMERA_SERIAL,
     TOP_CAMERA_SERIAL,
-    build_xtrainer_cameras,
+    XTrainerRealSenseCamera,
+    XTrainerRealSenseCameraConfig,
+)
+from deploy.xtrainer.real.hardware.tactile import (
+    DEFAULT_CONTRACT,
+    GelSightCamera,
+    GelSightCameraConfig,
+    GelSightTactileSensor,
+    TactileWindow,
 )
 from deploy.xtrainer.websocket_client_policy import XTrainerWebSocketPolicyClient
 
-ACTION_DIM = 14
-GRIPPER_ACTION_INDICES = (6, 13)
+ACTION_DIM = 7
+GRIPPER_ACTION_INDICES = (6,)
+CAMERA_NAMES = ("top", "left_wrist")
+TACTILE_POINTS = 63
 BIN_GRIPPER_THRESHOLD = 0.5
 # Normalized gripper movement per control step while --bin-gripper is active.
 # At the default 30 Hz this takes about two thirds of a second to travel the full [1, 0] range.
@@ -170,39 +185,32 @@ def _flip_vertical(image: np.ndarray) -> np.ndarray:
 def _flip_horizontal(image: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(image[:, ::-1])
 
-# The X-trainer collector (X-Trainer-Data-tui) saves the top and right-wrist images rotated by
-# 180 degrees and the left-wrist image unrotated. Datasets that skipped the README 5.2 correction
-# (e.g. Box_280) therefore hold a rotated right wrist, so the live right-wrist image must be rotated
-# too: pass --rotate-right-wrist for checkpoints trained on such datasets. Off by default.
-_ROTATE_RIGHT_WRIST = False
-
-
-def set_rotate_right_wrist(enabled: bool) -> None:
-    global _ROTATE_RIGHT_WRIST
-    _ROTATE_RIGHT_WRIST = bool(enabled)
-    _LOGGER.info("Right-wrist image rotation (180 deg) %s", "ON" if _ROTATE_RIGHT_WRIST else "OFF")
-
 
 def _rotate_180(image: np.ndarray) -> np.ndarray:
     return _flip_horizontal(_flip_vertical(image))
 
 
 def policy_images(observation: dict[str, Any]) -> dict[str, np.ndarray]:
-    """Camera images as the policy (and the training dataset) sees them."""
-    right = observation[RIGHT_WRIST_IMAGE_KEY]
+    """Camera images as the policy (and the training dataset) sees them.
+
+    The single-arm collector (X-Trainer-Data-tui, Cup_top_1216) rotates the top camera by 180 degrees
+    and crops 20% from every side; the left wrist is saved as read.
+    """
     return {
         "top": _rotate_180(_crop_top_image(observation[TOP_IMAGE_KEY])),
         "left_wrist": observation[LEFT_WRIST_IMAGE_KEY],
-        "right_wrist": _rotate_180(right) if _ROTATE_RIGHT_WRIST else right,
     }
 
 
 def _policy_payload(observation: dict[str, Any]) -> dict[str, Any]:
-    return {
+    payload = {
         "state": observation[STATE_KEY],
         "images": policy_images(observation),
         "task": observation[TASK_KEY],
     }
+    if TACTILE_KEY in observation:
+        payload["tactile"] = {"gelsight": np.asarray(observation[TACTILE_KEY], dtype=np.float32)}
+    return payload
 
 
 async def _request_action_chunk(
@@ -306,15 +314,29 @@ def _validate_server_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
     expected = {
         "model_type": "pi05",
         "schema_version": 1,
-        "action_dim": 14,
-        "state_dim": 14,
+        "action_dim": ACTION_DIM,
+        "state_dim": ACTION_DIM,
+        "cameras": list(CAMERA_NAMES),
     }
     for key, value in expected.items():
         if policy_metadata.get(key) != value:
             raise RuntimeError(
                 f"Unexpected policy metadata {key}: {policy_metadata.get(key)!r}, expected {value!r}"
             )
+    tactile_window(policy_metadata)  # validates the tactile contract
     return policy_metadata
+
+
+def tactile_window(policy_metadata: dict[str, Any]) -> int:
+    """GelSight window the server expects (0: a checkpoint without touch)."""
+    tactile = policy_metadata.get("tactile")
+    if tactile is None:
+        return 0
+    if (not isinstance(tactile, dict) or tactile.get("key") != "gelsight" or tactile.get("points") != TACTILE_POINTS
+            or type(tactile.get("window")) is not int or tactile["window"] < 1
+            or tactile.get("channels") != ["dx_mm", "dy_mm", "Z"]):
+        raise RuntimeError(f"Unexpected tactile metadata: {tactile!r}")
+    return tactile["window"]
 
 
 def _metadata_reset_pose(policy_metadata: dict[str, Any]) -> np.ndarray | None:
@@ -328,26 +350,31 @@ def _metadata_reset_pose(policy_metadata: dict[str, Any]) -> np.ndarray | None:
     return reset_pose
 
 
-def build_environment(args: argparse.Namespace) -> XTrainerRealEnvironment:
-    cameras = build_xtrainer_cameras(
-        top_serial=args.camera_top_serial,
-        left_wrist_serial=args.camera_left_wrist_serial,
-        right_wrist_serial=args.camera_right_wrist_serial,
-        width=args.camera_width,
-        height=args.camera_height,
-        fps=args.camera_fps,
-        warmup_frames=args.camera_warmup_frames,
-    )
+def build_cameras(args: argparse.Namespace) -> dict[str, XTrainerRealSenseCamera]:
+    """The two RealSense cameras of the left-arm version (top, left wrist)."""
+    serials = {"top": args.camera_top_serial, "left_wrist": args.camera_left_wrist_serial}
+    return {
+        name: XTrainerRealSenseCamera(XTrainerRealSenseCameraConfig(
+            name=name, serial=serial, observation_key=f"observation.images.{name}", width=args.camera_width,
+            height=args.camera_height, fps=args.camera_fps, warmup_frames=args.camera_warmup_frames))
+        for name, serial in serials.items()
+    }
+
+
+def build_tactile(args: argparse.Namespace, window: int) -> GelSightTactileSensor:
+    camera = GelSightCamera(GelSightCameraConfig(device=args.gelsight_device, jpeg_quality=args.gelsight_jpeg_quality))
+    return GelSightTactileSensor(camera, TactileWindow.from_contract(window, args.tactile_contract))
+
+
+def build_environment(args: argparse.Namespace, tactile_window_frames: int = 0) -> XTrainerRealEnvironment:
+    tactile = build_tactile(args, tactile_window_frames) if tactile_window_frames else None
     return XTrainerRealEnvironment(
         left_arm=XTrainerDobotArm.from_parts(ip=args.left_robot_ip, control_hz=args.control_hz),
-        right_arm=XTrainerDobotArm.from_parts(ip=args.right_robot_ip, control_hz=args.control_hz),
         left_gripper=XTrainerFeetechGripper(
             XTrainerFeetechGripperConfig(port=args.left_gripper_port, motor_id=args.left_gripper_id)
         ),
-        right_gripper=XTrainerFeetechGripper(
-            XTrainerFeetechGripperConfig(port=args.right_gripper_port, motor_id=args.right_gripper_id)
-        ),
-        cameras=cameras,
+        cameras=build_cameras(args),
+        tactile=tactile,
         task=args.task,
         safety=XTrainerSafetyConfig(
             max_joint_delta_rad=args.max_joint_delta,
@@ -365,7 +392,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.ArgumentParser:
-    parser = parser or argparse.ArgumentParser(description="Run Pi05 on an X-trainer robot")
+    parser = parser or argparse.ArgumentParser(description="Run Pi05 on the X-trainer left arm")
     parser.add_argument("--host", required=True, help="Pi05 policy server address")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--task", default="pick up the object")
@@ -375,13 +402,8 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     parser.add_argument(
         "--left-robot-ip", "--left-arm-ip", dest="left_robot_ip", default="192.168.5.1"
     )
-    parser.add_argument(
-        "--right-robot-ip", "--right-arm-ip", dest="right_robot_ip", default="192.168.5.2"
-    )
     parser.add_argument("--left-gripper-port", default="/dev/ttyUSB1")
-    parser.add_argument("--right-gripper-port", default="/dev/ttyUSB0")
     parser.add_argument("--left-gripper-id", type=int, default=21)
-    parser.add_argument("--right-gripper-id", type=int, default=22)
     parser.add_argument(
         "--camera-top-serial", "--top-camera-serial", dest="camera_top_serial", default=TOP_CAMERA_SERIAL
     )
@@ -391,13 +413,16 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
         dest="camera_left_wrist_serial",
         default=LEFT_WRIST_CAMERA_SERIAL,
     )
-    parser.add_argument(
-        "--camera-right-wrist-serial",
-        "--right-wrist-camera-serial",
-        dest="camera_right_wrist_serial",
-        default=RIGHT_WRIST_CAMERA_SERIAL,
-    )
-    parser.add_argument("--camera-fps", type=int, default=30)
+    parser.add_argument("--gelsight-device", default=None,
+                        help="GelSight Mini: /dev/videoN, an OpenCV index or a V4L2 name fragment (the serial); "
+                             "default: the only connected Mini. Used only when the server expects touch")
+    parser.add_argument("--gelsight-jpeg-quality", type=int, default=95,
+                        help="JPEG round trip applied to each GelSight frame, as the collector saved them "
+                             "(training data); 0 skips it")
+    parser.add_argument("--tactile-contract", type=Path, default=DEFAULT_CONTRACT,
+                        help="GelSight contract (zero point and units) the training data used")
+    parser.add_argument("--camera-fps", type=int, default=90,
+                        help="RealSense color stream rate; the collector (Cup_top_1216) recorded 640x480 at 90 fps")
     parser.add_argument("--camera-width", type=int, default=640)
     parser.add_argument("--camera-height", type=int, default=480)
     parser.add_argument("--camera-warmup-frames", type=int, default=10)
@@ -471,10 +496,6 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
         action="store_true",
         help="Explicitly allow enabling and moving the real robot",
     )
-    parser.add_argument("--rotate-right-wrist", action="store_true",
-                        help="Rotate the right-wrist image 180 deg before sending it to the policy, matching "
-                             "datasets recorded by the X-trainer collector without the README 5.2 correction "
-                             "(e.g. Box_280). Off by default (raw image, as for corrected datasets).")
     parser.add_argument("--no-ema", action="store_true", help="Disable joint and gripper EMA filtering")
     parser.add_argument("--joint-ema-alpha", type=float, default=0.25,
                         help="Joint EMA weight in (0, 1]; smaller values smooth more and add lag")
@@ -504,6 +525,8 @@ def _validate_args(args: argparse.Namespace) -> None:
         raise ValueError(f"Expected positive values for: {', '.join(invalid)}")
     if args.image_jpeg_quality > 100:
         raise ValueError("image_jpeg_quality must be in [0, 100]")
+    if not 0 <= args.gelsight_jpeg_quality <= 100:
+        raise ValueError("gelsight_jpeg_quality must be in [0, 100]")
     non_negative_values = {
         "camera_warmup_frames": args.camera_warmup_frames,
         "image_jpeg_quality": args.image_jpeg_quality,
@@ -526,7 +549,6 @@ async def run(
     environment: Any | None = None,
 ) -> None:
     _validate_args(args)
-    set_rotate_right_wrist(getattr(args, "rotate_right_wrist", False))
     if not args.execute:
         raise RuntimeError("Real-robot motion is disabled; pass --execute only after completing safety checks")
 
@@ -542,7 +564,13 @@ async def run(
         metadata = await policy.connect()
         policy_metadata = _validate_server_metadata(metadata)
         reset_pose = _metadata_reset_pose(policy_metadata)
-        active_environment = active_environment or build_environment(args)
+        window = tactile_window(policy_metadata)
+        active_environment = active_environment or build_environment(args, window)
+        if window and getattr(active_environment, "tactile", None) is None:
+            raise RuntimeError("The policy expects GelSight input but the environment has no GelSight sensor")
+        if window and (reset_pose is None or reset_pose[6] < 0.9):
+            raise RuntimeError("A touch policy needs a reset_pose with the gripper open (>= 0.9): the GelSight "
+                               "reference is taken there, with nothing touching the gel")
 
         active_environment.reset()
         active_environment.enable_arms()
@@ -550,6 +578,11 @@ async def run(
             _LOGGER.info("Moving to startup reset pose: %s", reset_pose.tolist())
             active_environment.smooth_reset(reset_pose)
             _LOGGER.info("Startup reset complete; starting policy inference")
+        if window:
+            # Episode reference, as frame 0 of every training episode: gripper open, no contact.
+            active_environment.wait_gripper_settled(float(reset_pose[6]))
+            active_environment.start_tactile_episode()
+            _LOGGER.info("GelSight reference taken; sending a %d-frame tactile window", window)
         await policy.reset()
 
         await run_control_loop(
