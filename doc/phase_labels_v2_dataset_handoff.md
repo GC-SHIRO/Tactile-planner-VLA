@@ -34,7 +34,7 @@
 
 | 脚本 | 状态 | 作用 |
 |---|---|---|
-| `tools/dataset_fixes/phase_labels_two_state.py` | **未提交**，只在 Windows 工作区 `E:\X-Trainer\VTLAs\Tactile-Encoder\` 里，118 的 `/tmp/te_p2/` 有一份副本 | v1 标签转 v2 标签 |
+| `tools/dataset_fixes/phase_labels_two_state.py` | 已提交（`tactile-encoder` 分支 12de36a） | v1 标签转 v2 标签 |
 | `tools/planner/phase_labels_to_lerobot.py` | 已提交 | 把标签写进 LeRobot 数据集，生成 `phase_index` 列 |
 | `tools/dataset_fixes/lerobot_v3_downsample.py` | 已提交 | 42 Hz 降到 21 Hz |
 | `scripts/xtrainer/add_tactile_to_dataset.py` | 已提交 | 生成触觉派生数据集（第 7 节，可选） |
@@ -70,9 +70,8 @@ PY=~/miniconda3/envs/xtrainer-pi05/bin/python
 REPO=~/Gelsight/VLA/Lingbot-Tactile          # 只读使用
 W=/tmp/v2_build && mkdir -p $W
 DS=~/Gelsight/dataset_lerobot
-# 把未提交的转换脚本放到 $W：从 Windows 工作区 scp 过来，或者用 /tmp/te_p2/ 里的副本，
-# 两者应当一致（比较 sha256）
-cp /tmp/te_p2/phase_labels_two_state.py $W/
+# 克隆停在较早的提交上（还没有转换脚本）。不要在克隆里 git pull，从 GitHub 取单个文件放到 $W：
+git -C $REPO fetch -q origin tactile-encoder && git -C $REPO show FETCH_HEAD:tools/dataset_fixes/phase_labels_two_state.py > $W/phase_labels_two_state.py
 
 # 1) v1 标签转 v2 标签
 $PY $W/phase_labels_two_state.py --src $DS/Cup_top_1216_phase_labels --out $DS/Cup_top_1216_phase_labels_v2
@@ -88,7 +87,7 @@ PYTHONPATH=$REPO/src nohup $PY $REPO/tools/dataset_fixes/lerobot_v3_downsample.p
     --repo-id ShiroAkiyama/cup_top_1216_phases_21hz_v2 > $W/downsample.log 2>&1 &
 ```
 
-- 先确认 118 克隆里这两个已提交脚本和 Windows 工作区的版本一致：比较 `git log -1`，或者对文件 diff。如果不一致，复制工作区版本到 `$W` 下运行，不要改克隆。
+- 118 克隆的提交较早。先用 `git -C $REPO diff HEAD FETCH_HEAD -- tools/planner/phase_labels_to_lerobot.py tools/dataset_fixes/lerobot_v3_downsample.py src/` 确认这两个脚本和 lerobot 源码没有变化；有变化就把 `FETCH_HEAD` 的版本用 `git show` 取到 `$W` 下运行，不要在克隆里 checkout 或 pull（`git fetch` 只更新远程引用，不动工作区，可以执行）。
 - 第 1 步的预期输出：94 条 episode，`done_frames` 13429，done 时长 2.24 / 3.38 / 5.64 秒（最小 / 中位 / 最大），新的 `phases_sha256` = `1ece5e3d5f6734606ac1e49392284f9d8720eacc9c2aec6a0482829ca1ccf615`。数字对不上就停下来汇报。
 - 第 3 步可以先用 `--limit 2 --output /tmp/...` 试跑一次。
 
