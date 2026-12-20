@@ -251,7 +251,7 @@ X-Trainer 这一版的策略配置写明 7 维状态和动作、两路相机。�
 - 标记点编码移到 `deploy/xtrainer/real/hardware/gelsight_markers.py`（只依赖 numpy 和 opencv），`tools/gelsight_visualize` 改为引用它。和改动前的代码对比，真实帧上的结果逐位相同。
 - `scripts/xtrainer/add_tactile_to_dataset.py` 从原始 JPEG 计算触觉，生成 `~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_tactile`：多一列 `observation.tactile.gelsight`（float32，`[63, 3]`），去掉 GelSight 视频，`top`、`left_wrist` 视频是硬链接；`fps`、版本和帧数不变。参考帧仍是每条 episode 的第 0 帧，一步跟踪，没有改成上面说的逐帧累积。
 - 用 LeRobot 的 `LeRobotDataset` 核对过：特征只剩两路相机加触觉；16 帧窗口是 `[16, 63, 3]`，episode 开头用最早一帧填充，`_is_pad` 正确；数值与 `z_stats.py` 缓存加契约零点逐位相同；两路视频和其他列与源数据集一致；源数据集没有变化。测试在 `tests/xtrainer/test_gelsight_markers.py` 和 `tests/xtrainer/test_add_tactile_dataset.py`。
-- 两个转换脚本支持单臂格式这一条没有做。统计量是 LeRobot 按通道算的 `(3,)`，GelSight 仍必须排除在归一化之外（任务 5）。
+- 两个转换脚本支持单臂格式这一条后来在 `tactile_next_plan.md` A1 完成。统计量是 LeRobot 按通道算的 `(3,)`，GelSight 仍必须排除在归一化之外（任务 5）。
 - `resolve_delta_timestamps` 对 `observation.tactile.gelsight` 用 `tactile_observation_delta_indices`（16 帧）。配置里的 `tactile_observation_key` 给出这个键，`rename_map` 也照常生效。打开触觉而数据集没有这个字段时直接报错。测试在 `tests/xtrainer/test_tactile_training_data.py`。
 
 ### 任务 5：训练入口和归一化
@@ -357,6 +357,8 @@ X-Trainer 这一版的策略配置写明 7 维状态和动作、两路相机。�
 GelSight 的读取方式已由采集端确定（V4L2 摄像头，见第 5 节），不需要等 SDK。标记点编码是转换和真机共用的同一份代码；它在 42 Hz 下逐帧跟踪的版本，要在任务 4 之前写好并用可视化工具核对。
 
 ## 8. 下一部分
+
+下一阶段的完整计划（含训练、滑移跟踪和需要真机的部分）见 `tactile_next_plan.md`。
 
 ### 8.1 复位姿态和锁轴
 

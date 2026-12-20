@@ -79,6 +79,7 @@ python scripts/xtrainer/convert_raw_to_lerobot.py \
 ```
 
 - `--output` 必须是一个新目录。默认输出视频，加 `--images` 改为存图片。一次转换只对应一个任务描述。
+- 单臂 GelSight 录制（每条 episode 有 `meta.json`，格式 `xtrainer-single-arm-gelsight/1`）转成 7 维、`top` 和 `left_wrist` 两路相机；`--tactile` 从 `gel1Img` 算 `observation.tactile.gelsight`，`--stride 2 --fps 21` 把约 42 Hz 的录制降到 21 Hz，`--exclude` 去掉审核未通过的原始目录。没有 `meta.json` 的旧录制仍按双臂 14 维转换。详见脚本开头的说明。
 - 缺少图像、帧号不连续或维度不对时会报错。只处理可信来源的 pickle。
 
 **Turbo 版**（数据量大时使用）。它多线程读图、在内存中直接编码 H.264，只能输出视频；其余与普通版相同：
