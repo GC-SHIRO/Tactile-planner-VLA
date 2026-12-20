@@ -9,7 +9,8 @@ Two steps in one command:
 2. statistics over the whole cache -> printed tables and a JSON summary (``--out``).
 
     # needs the four-phase v1 phase_index (phase 2/3 = released): Cup_top_1216_phases_21hz, deleted from 118 on
-    # 2026-12-20, copy on the Hub as ShiroAkiyama/cup_top_1216_phases_21hz. The two-state v2 dataset has no phase 2/3.
+    # 2026-12-20; the Hub copy is no longer public. Rebuild it from Cup_top_1216_phase_labels with
+    # tools/planner/phase_labels_to_lerobot.py + tools/dataset_fixes/lerobot_v3_downsample.py. The two-state v3 dataset has no phase 2/3.
     python tools/gelsight_visualize/z_stats.py --root ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz \
         --raw ~/Gelsight/datasets/Cup_top_1216/collect_data \
         --cache /tmp/te_zstats/cache --out /tmp/te_zstats/z_stats.json --workers 16

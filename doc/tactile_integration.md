@@ -8,7 +8,7 @@ GelSight RGB 怎样变成触觉量，见 [GelSight 标记点编码](gelsight_mar
 
 第一批数据是 `dobot@192.168.20.118:~/Gelsight`：原始录制在 `datasets/Cup_top_1216/collect_data`（95 条，单臂格式 `xtrainer-single-arm-gelsight/1`），已转好的 LeRobot v3 在 `dataset_lerobot/Cup_top_1216`（GelSight 以视频 `observation.images.gelsight` 存储，`fps=42`）。
 
-标准数据集是 `dataset_lerobot/Cup_top_1216_phases_21hz_v2`：在 `Cup_top_1216` 上加了两状态标签 `phase_index`（0 继续、1 结束，见 `archive/phase_labels_v2_dataset_handoff.md`），剔除了审核未通过的源 episode 3，按偶数帧降到 21 Hz。共 94 条、67,650 帧，三路视频 `top`、`left_wrist`、`gelsight`。它取代了四阶段标签的 `Cup_top_1216_phases_21hz`（2026-12-20 删除，Hugging Face 上有 `ShiroAkiyama/cup_top_1216_phases_21hz`），两者除 `phase_index` 外逐帧相同，本文的统计都是在旧数据集上做的，对 v2 同样成立。旧数据集已经逐项核对：动作、状态和阶段标签与源数据的偶数帧逐帧相同，视频帧数与元数据一致，抽查的 13 条 episode 三路视频第 k 帧都对应源第 2k 帧。采集时关节 1 到 5 锁定（`axis_lock.json`），只有关节 6 和夹爪在动；每次抓握关节 6 都在增大（841 次全部如此），也就是拧紧方向。动作比状态领先，关节 6 约 3 帧，夹爪约 1 帧。
+标准数据集是 `dataset_lerobot/Cup_top_1216_phases_21hz_v3`：在 `Cup_top_1216` 上加了两状态标签 `phase_index`（0 继续、1 结束，done 从最后一次抓握的打滑起算，见 README 5.3 和 `archive/phase_labels_v3_dataset_handoff.md`），剔除了审核未通过的源 episode 3，按偶数帧降到 21 Hz。共 94 条、67,650 帧，三路视频 `top`、`left_wrist`、`gelsight`。它取代了四阶段标签的 `Cup_top_1216_phases_21hz`（2026-12-20 删除）和两状态 v2（2026-12-21 删除），各版除 `phase_index` 外逐帧相同，本文的统计都是在四阶段版上做的，对 v3 同样成立。旧数据集已经逐项核对：动作、状态和阶段标签与源数据的偶数帧逐帧相同，视频帧数与元数据一致，抽查的 13 条 episode 三路视频第 k 帧都对应源第 2k 帧。采集时关节 1 到 5 锁定（`axis_lock.json`），只有关节 6 和夹爪在动；每次抓握关节 6 都在增大（841 次全部如此），也就是拧紧方向。动作比状态领先，关节 6 约 3 帧，夹爪约 1 帧。
 
 ## 1. 这一版的观测和动作
 
@@ -93,7 +93,7 @@ token 数是 `N = (T / tubelet_size) × coverage_mask.sum()`，这一版为 `8 �
 
 ## 5. 数据流
 
-采集端不在本仓库（`X-Trainer-Data-tui`）。它的做法：GelSight Mini 作为 V4L2 摄像头输出 MJPG 3280×2464；四边各裁 1/7，缩放到 320×240；控制循环（约 42 Hz，不限速）每次录制取最新一帧，存成 JPEG。按原始 JPEG 的哈希统计，GelSight 实际只有约 18.8 Hz 不同的图像，每张在 42 Hz 下重复 2 到 3 次；顶部和腕部相机每帧都不同。降到 21 Hz 后，`Cup_top_1216_phases_21hz_v2` 的 67,650 帧 GelSight 里有 10,231 帧（15.1%）与上一帧完全相同，不同的图像 57,419 张；原始数据里另有 3,134 张不同图像落在奇数帧上，没有进数据集。原始数据没有记录 GelSight 的采集时间戳，无法事后按真实时间重采样，以后采集应该记下。
+采集端不在本仓库（`X-Trainer-Data-tui`）。它的做法：GelSight Mini 作为 V4L2 摄像头输出 MJPG 3280×2464；四边各裁 1/7，缩放到 320×240；控制循环（约 42 Hz，不限速）每次录制取最新一帧，存成 JPEG。按原始 JPEG 的哈希统计，GelSight 实际只有约 18.8 Hz 不同的图像，每张在 42 Hz 下重复 2 到 3 次；顶部和腕部相机每帧都不同。降到 21 Hz 后，67,650 帧 GelSight 里有 10,231 帧（15.1%）与上一帧完全相同，不同的图像 57,419 张；原始数据里另有 3,134 张不同图像落在奇数帧上，没有进数据集。原始数据没有记录 GelSight 的采集时间戳，无法事后按真实时间重采样，以后采集应该记下。
 
 重复帧的影响和处理：
 
@@ -249,7 +249,7 @@ X-Trainer 这一版的策略配置写明 7 维状态和动作、两路相机。�
 已完成（数据部分）：标准数据集已经固定，不重新转换，改为从它派生一份带触觉的数据集。
 
 - 标记点编码移到 `deploy/xtrainer/real/hardware/gelsight_markers.py`（只依赖 numpy 和 opencv），`tools/gelsight_visualize` 改为引用它。和改动前的代码对比，真实帧上的结果逐位相同。
-- `scripts/xtrainer/add_tactile_to_dataset.py` 从原始 JPEG 计算触觉，生成 `~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_v2_tactile`（训练用）：多一列 `observation.tactile.gelsight`（float32，`[63, 3]`），去掉 GelSight 视频，`top`、`left_wrist` 视频是硬链接；`fps`、版本和帧数不变。参考帧仍是每条 episode 的第 0 帧，一步跟踪，没有改成上面说的逐帧累积。
+- `scripts/xtrainer/add_tactile_to_dataset.py` 从原始 JPEG 计算触觉，生成 `~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_v3_tactile`（训练用）：多一列 `observation.tactile.gelsight`（float32，`[63, 3]`），去掉 GelSight 视频，`top`、`left_wrist` 视频是硬链接；`fps`、版本和帧数不变。参考帧仍是每条 episode 的第 0 帧，一步跟踪，没有改成上面说的逐帧累积。
 - 用 LeRobot 的 `LeRobotDataset` 核对过：特征只剩两路相机加触觉；16 帧窗口是 `[16, 63, 3]`，episode 开头用最早一帧填充，`_is_pad` 正确；数值与 `z_stats.py` 缓存加契约零点逐位相同；两路视频和其他列与源数据集一致；源数据集没有变化。测试在 `tests/xtrainer/test_gelsight_markers.py` 和 `tests/xtrainer/test_add_tactile_dataset.py`。
 - 两个转换脚本支持单臂格式这一条后来在 `tactile_next_plan.md` A1 完成。统计量是 LeRobot 按通道算的 `(3,)`，GelSight 仍必须排除在归一化之外（任务 5）。
 - `resolve_delta_timestamps` 对 `observation.tactile.gelsight` 用 `tactile_observation_delta_indices`（16 帧）。配置里的 `tactile_observation_key` 给出这个键，`rename_map` 也照常生效。打开触觉而数据集没有这个字段时直接报错。测试在 `tests/xtrainer/test_tactile_training_data.py`。
@@ -370,7 +370,7 @@ GelSight 的读取方式已由采集端确定（V4L2 摄像头，见第 5 节）
 
 ### 8.2 转换脚本支持单臂格式（任务 4 剩余）
 
-两个原始数据转换脚本支持单臂格式 `xtrainer-single-arm-gelsight/1`：7 维、`top` 和 `left_wrist` 两路相机，GelSight 从原始 JPEG 直接算 `observation.tactile.gelsight`（复用 `gelsight_markers.py`，和 `add_tactile_to_dataset.py` 同一套逐帧规则），按偶数帧降到 21 Hz。远端 `~/Gelsight/convert/convert_screw_to_lerobot.py` 能读这个格式，但不在本仓库，并且把 GelSight 写成视频，只作参考。完成标准：对 Cup_top_1216 的原始数据转换一遍，结果与 `Cup_top_1216_phases_21hz_v2_tactile` 的动作、状态和触觉逐帧相同（阶段标签除外）。
+两个原始数据转换脚本支持单臂格式 `xtrainer-single-arm-gelsight/1`：7 维、`top` 和 `left_wrist` 两路相机，GelSight 从原始 JPEG 直接算 `observation.tactile.gelsight`（复用 `gelsight_markers.py`，和 `add_tactile_to_dataset.py` 同一套逐帧规则），按偶数帧降到 21 Hz。远端 `~/Gelsight/convert/convert_screw_to_lerobot.py` 能读这个格式，但不在本仓库，并且把 GelSight 写成视频，只作参考。完成标准：对 Cup_top_1216 的原始数据转换一遍，结果与 `Cup_top_1216_phases_21hz_v3_tactile` 的动作、状态和触觉逐帧相同（阶段标签除外）。
 
 ### 8.3 Planner 兼容（待商议）
 

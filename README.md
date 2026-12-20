@@ -23,7 +23,7 @@
 | 基座下载 | `tools/download_pi05_weights_{hf,modelscope}.sh` |
 | 数据转换（含触觉） | `scripts/xtrainer/convert_raw_to_lerobot{,_turbo}.py` |
 | 给已有数据集加触觉 | `scripts/xtrainer/add_tactile_to_dataset.py` |
-| 阶段标签 | `tools/planner/phase_labels_to_lerobot.py`、`tools/dataset_fixes/phase_labels_two_state.py` |
+| 阶段标签 | `tools/dataset_fixes/slip_onset.py`、`tools/dataset_fixes/phase_labels_slip.py`、`tools/planner/phase_labels_to_lerobot.py` |
 | 训练 | `scripts/xtrainer/train_pi05.py --tactile` |
 | 推理服务 | `scripts/xtrainer/serve_policy.py` |
 | 真机客户端 | `scripts/xtrainer/run_real.py` |
@@ -120,22 +120,28 @@ python scripts/xtrainer/convert_raw_to_lerobot_turbo.py \
 
 ```bash
 PYTHONPATH=src python scripts/xtrainer/add_tactile_to_dataset.py \
-  --src ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_v2 \
+  --src ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_v3 \
   --raw ~/Gelsight/datasets/Cup_top_1216/collect_data \
-  --out ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_v2_tactile --workers 16
+  --out ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_v3_tactile --workers 16
 ```
 
 硬链接的视频不要就地修改，否则两个数据集会一起变。
 
-### 5.3 阶段标签（planner 用）
+### 5.3 阶段标签（v3：从打滑起算）
 
-每帧的 `phase_index` 是两状态：0 = `continue`（继续拧），1 = `done`（已拧紧，张开夹爪并停止）。规则：倒数第二次抓握的后半段、最后一次抓握和最后的释放标为 `done`；两次抓握之间夹爪张开的那段仍是 `continue`，因为 Pi05 没有记忆，标成"停"会让它学成停下后又去抓。
+每帧的 `phase_index` 是两状态：0 = `continue`（继续拧），1 = `done`（已拧紧，张开夹爪并停止）。规则：在最后一次抓握里，GelSight 0.5 秒残差（整幅灰度图与 21 帧前的平均绝对差，42 Hz）跳过开头 10 帧后第一次达到 12.55 的那一帧起，到结尾都是 `done`，之前都是 `continue`。每条 episode 只有 `0…0 1…1` 两段。
 
-- `tools/dataset_fixes/phase_labels_two_state.py` 从人工审核过的四阶段标签推导出两状态标签。
-- `tools/planner/phase_labels_to_lerobot.py` 把标签写进数据集，生成 `phase_index` 列和 `meta/phase_labels.json`。未通过审核的 episode 会被删除。
-- `tools/dataset_fixes/lerobot_v3_downsample.py` 把 42 Hz 降到 21 Hz。
+- 为什么不用更早的点：残差分析显示倒数第二次抓握和更早的抓握在触觉上分不开（AUC 约 0.55 到 0.6），只有最后一次抓握里的打滑清楚（AUC 0.89）。
+- 校准结果：94 条里 92 条在最后一次抓握里找到起点；同一规则在更早的抓握里触发的有 15 条（16%），阈值在 12.45 到 12.70 之间结果变化不大。源 episode 41、43 找不到起点，起点取最后一次抓握开始后第 10 帧，标了 `onset_fallback: true`。
+- 21 Hz 下第 t 帧对应 42 Hz 第 2t 帧，所以 done 从 `ceil(onset / 2)` 开始。done 共 2,712 帧，每条中位数 27 帧（约 1.3 秒）。
 
-完整过程和校验项见 [doc/archive/phase_labels_v2_dataset_handoff.md](doc/archive/phase_labels_v2_dataset_handoff.md)。`phase_index` 目前只供 planner 和评估使用，Pi05 训练仍用数据集的任务文字（`Tighten the cup lid.`）。
+工具：
+
+- `tools/dataset_fixes/slip_onset.py`：残差信号、起点检测、参数扫描（`calibrate`）。
+- `tools/dataset_fixes/phase_labels_slip.py`：人工审核过的四阶段标签 + GelSight 原图 → v3 标签。`phases.yaml` 和之前的两状态版逐字节相同（`phases_sha256` 是 `1ece5e3d…`）。
+- `tools/planner/phase_labels_to_lerobot.py` 把标签写进数据集，生成 `phase_index` 列和 `meta/phase_labels.json`，未通过审核的 episode 会被删除；`tools/dataset_fixes/lerobot_v3_downsample.py` 把 42 Hz 降到 21 Hz。
+
+完整过程见 [doc/archive/phase_labels_v3_dataset_handoff.md](doc/archive/phase_labels_v3_dataset_handoff.md)（实际只执行了生成和基本校验，见归档说明）。Pi05 的任务文字固定为 `Tighten the cup lid.`，`phase_index` 用来训练停止头，见 [doc/pi05_stop_head.md](doc/pi05_stop_head.md)。
 
 ### 5.4 现有数据（118，`~/Gelsight/`）
 
@@ -144,11 +150,11 @@ PYTHONPATH=src python scripts/xtrainer/add_tactile_to_dataset.py \
 | `datasets/Cup_top_1216/collect_data` | 原始录制，约 42 Hz |
 | `dataset_lerobot/Cup_top_1216` | 42 Hz LeRobot 版，95 条，无标签 |
 | `dataset_lerobot/Cup_top_1216_phase_labels` | 四阶段标签，人工审核并锁定（94 条通过，第 3 条未通过） |
-| `dataset_lerobot/Cup_top_1216_phase_labels_v2` | 两状态标签 |
-| `dataset_lerobot/Cup_top_1216_phases_21hz_v2` | **标准数据集**：21 Hz，94 条，67,650 帧，两状态标签，三路视频（含 GelSight） |
-| `dataset_lerobot/Cup_top_1216_phases_21hz_v2_tactile` | **训练用**：同上，去掉 GelSight 视频，加触觉列 |
+| `dataset_lerobot/Cup_top_1216_phase_labels_v3` | v3 标签（含 `SLIP_ONSET.json`：参数、逐条起点、阈值敏感性） |
+| `dataset_lerobot/Cup_top_1216_phases_21hz_v3` | **标准数据集**：21 Hz，94 条，67,650 帧，v3 标签，三路视频（含 GelSight） |
+| `dataset_lerobot/Cup_top_1216_phases_21hz_v3_tactile` | **训练用**：同上，去掉 GelSight 视频，加触觉列 |
 
-源数据和标签只读，新数据一律另建目录。
+源数据和标签只读，新数据一律另建目录。之前的两状态 v2 已于 2026-12-21 删除。v3 的三份在 Hugging Face 上公开：`ShiroAkiyama/cup_top_1216_phase_labels_v3`、`ShiroAkiyama/cup_top_1216_phases_21hz_v3`、`ShiroAkiyama/cup_top_1216_phases_21hz_v3_tactile`。
 
 ## 6. Pi05 训练
 
@@ -157,7 +163,7 @@ PYTHONPATH=src python scripts/xtrainer/add_tactile_to_dataset.py \
 基座优先用本地的 `models/pi05-base`（同时读取其中的 `tokenizer/`），其次用 `--policy-path` 指定的路径。离线运行时设置 `HF_HUB_OFFLINE=1`。
 
 ```bash
-D=~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_v2_tactile
+D=~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_v3_tactile
 # 只打印命令，用于检查
 python scripts/xtrainer/train_pi05.py --dataset-root $D --tactile --dry-run
 # 冒烟测试

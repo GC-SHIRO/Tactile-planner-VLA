@@ -7,7 +7,7 @@ Writes an .npz consumed by ``plot_samples.py`` / ``render_video.py`` (those need
     python tools/gelsight_visualize/extract.py samples --root ~/Gelsight/dataset_lerobot/Cup_top_1216 \
         --out /tmp/gel/samples.npz --seed 0
     # one whole episode at 21 Hz (the recording rate is read from meta/info.json: 42 Hz keeps every
-    # second frame, the 21 Hz Cup_top_1216_phases_21hz_v2 keeps all)
+    # second frame, the 21 Hz Cup_top_1216_phases_21hz_v3 keeps all)
     python tools/gelsight_visualize/extract.py episode --root ~/Gelsight/dataset_lerobot/Cup_top_1216 \
         --out /tmp/gel/ep53.npz --episode 53
 """

@@ -7,7 +7,8 @@ neighbouring marker. This script compares that with incremental tracking over ev
 follow the motion between two consecutive images:
 
     # needs the four-phase v1 phase_index (phase 2/3 = released): Cup_top_1216_phases_21hz, deleted from 118 on
-    # 2026-12-20, copy on the Hub as ShiroAkiyama/cup_top_1216_phases_21hz. The two-state v2 dataset has no phase 2/3.
+    # 2026-12-20; the Hub copy is no longer public. Rebuild it from Cup_top_1216_phase_labels with
+    # tools/planner/phase_labels_to_lerobot.py + tools/dataset_fixes/lerobot_v3_downsample.py. The two-state v3 dataset has no phase 2/3.
     python tools/gelsight_visualize/slip_stats.py --root ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz \
         --raw ~/Gelsight/datasets/Cup_top_1216/collect_data --cache /tmp/te_slip/cache \
         --out /tmp/te_slip/slip_stats.json --workers 16
