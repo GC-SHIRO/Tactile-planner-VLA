@@ -24,5 +24,5 @@ XTRAINER_RESET_POSE = (
 )
 
 # Left arm 6 joints + left gripper: the 7-dim state/action of the left-arm tactile version
-# (doc/tactile_integration.md section 1). Served as ``reset_pose`` and used for warmup.
+# (doc/archive/tactile_integration.md section 1). Served as ``reset_pose`` and used for warmup.
 XTRAINER_LEFT_RESET_POSE = XTRAINER_RESET_POSE[:7]

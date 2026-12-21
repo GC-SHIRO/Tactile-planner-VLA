@@ -1,4 +1,4 @@
-"""Tactile switches of PI05Config (doc/tactile_integration.md, task 1)."""
+"""Tactile switches of PI05Config (doc/archive/tactile_integration.md, task 1)."""
 import json
 import math
 from pathlib import Path

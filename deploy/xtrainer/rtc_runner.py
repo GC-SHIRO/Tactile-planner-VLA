@@ -12,7 +12,7 @@ def validate_ema_config(joint_alpha, gripper_alpha, gripper_jump_threshold):
         raise ValueError("gripper_ema_jump_threshold must be finite and nonnegative")
 
 
-# Left arm only (doc/tactile_integration.md section 1): joints 0-5, gripper 6.
+# Left arm only (doc/archive/tactile_integration.md section 1): joints 0-5, gripper 6.
 JOINT_INDICES = np.r_[0:6]
 GRIPPER_INDICES = np.array([6])
 # Normalized gripper opening per control step during the stop-head release (about 1 s at 21 Hz).

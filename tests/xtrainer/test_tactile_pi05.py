@@ -1,4 +1,4 @@
-"""Task 3: GelSight tokens in the Pi05 prefix (doc/tactile_integration.md).
+"""Task 3: GelSight tokens in the Pi05 prefix (doc/archive/tactile_integration.md).
 
 PaliGemma is replaced by a small stand-in with the same call surface (``embed_image``,
 ``embed_language_tokens``, ``forward``), so these tests run on CPU in seconds and check the

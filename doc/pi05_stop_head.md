@@ -44,7 +44,7 @@
     ```
 
     `modules_to_save` 仍取默认值，触觉读出层（`model.tactile_readout`）整块训练和保存。实现上，`stop_head=True` 时 `PI05Policy._get_default_peft_targets` 直接返回这组目标模块，`train_pi05.py --stop-head` 只需带上 `--peft.method_type=LORA --peft.r=64 --peft.lora_alpha=64`，`--dry-run` 能看到。
-  - 这会推翻 README 6.1 节和 `tactile_integration.md` 第 2 节"LoRA 不扩大到主干"的约定，停止头开启时以本文为准，那两处要同步改。
+  - 这推翻了原先"LoRA 不扩大到主干"的约定（`archive/tactile_integration.md` 第 2 节），停止头开启时以本文为准；README 6.1 节和归档文档第 2 节都已注明这个例外。
   - LoRA 下词嵌入是冻结的，两个停止词的嵌入行不会被交叉熵改动。
   - 不用 `train_expert_only=true`：它冻结整个 VLM，LoRA 也加不到主干上。
   - 不做 knowledge insulation 对照组。（代码里它只是 `PaliGemmaWithExpertModel` 的类属性，没有接进配置，本轮不动。）
@@ -86,7 +86,7 @@
 
 1. 用分词器选定两个词并确认 token id；写进配置（`PI05Config` 加 `stop_head: bool`、`stop_token_ids`、`stop_loss_weight`、`stop_pos_weight`）。
 2. 模型：前缀隐状态取出（含梯度检查点路径）、`h_last` 下标换算、最终 norm、两类 logits；训练损失（含 `reduction="none"`、`ignore_index`）；推理时返回 `stop_prob`。加单元测试：形状、补齐位置取对、训练和推理两条路径的 `h_last` 一致、关闭停止头时输出和现在完全一样。
-3. `train_pi05.py`：`--stop-head` 开关（自动带上覆盖主干的 LoRA 参数）、`phase_index` 校验、`--dry-run` 能打印完整命令。同步改 README 6.1 节和 `tactile_integration.md` 第 2 节的 LoRA 约定。
+3. `train_pi05.py`：`--stop-head` 开关（自动带上覆盖主干的 LoRA 参数）、`phase_index` 校验、`--dry-run` 能打印完整命令。同步改 README 6.1 节和 `archive/tactile_integration.md` 第 2 节的 LoRA 约定。
 4. 推理服务和执行循环：响应里的 `stop_prob`、metadata；`execute_chunks` 里的时间窗停止判断、RTC 的按步数请求条件和日志；`run_real.py` 的 `--stop-threshold`、`--stop-hold-s`、`--rtc-request-every` 和 task 比对。用 `serve_mock_policy.py` 模拟 `stop_prob` 做端到端测试。
 5. 离线评估脚本：读检查点和留出 episode，按第 3 节输出统计、网格扫描结果和曲线图。
 6. 训练（A2）：带触觉和不带触觉，都开停止头，在 5090 上用 LoRA（覆盖主干），两组 LoRA 设置相同。v3 数据集已完成（2026-12-21）。

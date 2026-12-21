@@ -1,6 +1,6 @@
 # GelSight 深度路线：用 SDK 深度图走 `visuotactile`
 
-状态：设想，还没做实验。主线（标记点三轴走 `magnetic`，见 `tactile_integration.md` 第 4 节）不等它。
+状态：设想，还没做实验。主线（标记点三轴走 `magnetic`，见 `archive/tactile_integration.md` 第 4 节）不等它。
 
 ## 1. 想法
 

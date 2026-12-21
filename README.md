@@ -7,12 +7,12 @@
 
 设计与进度见：
 
-- [doc/tactile_integration.md](doc/tactile_integration.md)：触觉接入的契约、数据流和任务 0–6，接口细节以它为准
-- [doc/tactile_next_plan.md](doc/tactile_next_plan.md)：下一阶段计划（训练、停止头、真机）
-- [doc/pi05_stop_head.md](doc/pi05_stop_head.md)：Pi05 停止头（用 lm_head 输出停止信号）的设计
+- [doc/tactile_integration_report.md](doc/tactile_integration_report.md)：触觉接入报告：结构、时间线、关键决定、核对结果、已知问题（回溯从这里开始）
+- [doc/tactile_next_plan.md](doc/tactile_next_plan.md)：下一阶段计划（训练和评估、真机）
+- [doc/pi05_stop_head.md](doc/pi05_stop_head.md)：Pi05 停止头（用 lm_head 输出停止信号）的设计和实施状态
 - [doc/gelsight_marker_encoding.md](doc/gelsight_marker_encoding.md)：GelSight 画面怎样编码成每个标记点的 (dx, dy, Z)
 
-双臂折纸盒任务（14 维、三路相机、planner 切换子任务）的文档已移到 [doc/archive/](doc/archive/README.md)，在本分支不适用；main 分支上仍然有效。
+接入契约原文（观测和动作、GelSight 契约、数据流、任务 0–7）已完成并归档到 [doc/archive/tactile_integration.md](doc/archive/tactile_integration.md)，代码注释里的"第 N 节 / 任务 N"指它。双臂折纸盒任务（14 维、三路相机、planner 切换子任务）的文档也在 [doc/archive/](doc/archive/README.md)，在本分支不适用；main 分支上仍然有效。
 
 ## 1. 入口与数据约定
 
@@ -59,7 +59,7 @@ python tools/check_environment.py --require-cuda
 pip install --no-deps --no-build-isolation -e third_party/lingbot-touch
 ```
 
-模型包不在仓库里：用有权限的账号从 ModelScope 或 Hugging Face 下载 `lingbot-touch-tiny` 的 `config.json` 和 `encoder.pt`，放进 `checkpoints/lingbot-touch-tiny/`。两个文件必须成对，不能改名。训练和服务都会核对它们的 sha256（值在 `tactile.json` 里）。详见 [doc/tactile_integration.md](doc/tactile_integration.md) 第 3 节。
+模型包不在仓库里：用有权限的账号从 ModelScope 或 Hugging Face 下载 `lingbot-touch-tiny` 的 `config.json` 和 `encoder.pt`，放进 `checkpoints/lingbot-touch-tiny/`。两个文件必须成对，不能改名。训练和服务都会核对它们的 sha256（值在 `tactile.json` 里）。详见 [doc/archive/tactile_integration.md](doc/archive/tactile_integration.md) 第 3 节。
 
 ## 3. 下载 Pi05 基座与 tokenizer
 
@@ -189,7 +189,7 @@ python scripts/xtrainer/train_pi05.py --dataset-root $D \
 
 `train_pi05.py` 不转发额外参数。需要其他训练方式时，先用 `--dry-run` 打印命令，在末尾追加参数后直接运行 `python -m lerobot.scripts.lerobot_train ...`。
 
-- **LoRA**：追加 `--peft.method_type=LORA --peft.r=64 ...`。不开停止头时，默认目标模块只有动作专家的 q/v 和投影层，不扩大到 PaliGemma 和 SigLIP（见 [doc/tactile_integration.md](doc/tactile_integration.md) 第 2 节）。开停止头（`--stop-head`）时 LoRA 由脚本自动加上，并且覆盖 PaliGemma 语言模型的注意力层，停止信号要靠主干学出来。SigLIP 始终不加。LoRA 检查点不需要合并，可以直接部署（见第 7 节 `--base-model`）。
+- **LoRA**：追加 `--peft.method_type=LORA --peft.r=64 ...`。不开停止头时，默认目标模块只有动作专家的 q/v 和投影层，不扩大到 PaliGemma 和 SigLIP（见 [doc/archive/tactile_integration.md](doc/archive/tactile_integration.md) 第 2 节）。开停止头（`--stop-head`）时 LoRA 由脚本自动加上，并且覆盖 PaliGemma 语言模型的注意力层，停止信号要靠主干学出来。SigLIP 始终不加。LoRA 检查点不需要合并，可以直接部署（见第 7 节 `--base-model`）。
 - **冻结视觉语言主干、只训练动作专家**：追加 `--policy.train_expert_only=true --policy.optimizer_lr=1e-4`。
   训练预设本身就会读取 `optimizer_lr`，不需要关闭预设；关闭后必须自己配置 optimizer 和 scheduler，否则会报错。
   确认是否生效：日志里打印的可训练参数量应比全参数训练少一个量级左右。

@@ -21,7 +21,7 @@ policy:
   # `scripts/xtrainer/train_pi05.py --tactile`, which fills every tactile_* field from
   # configs/xtrainer/tactile.json and checks the bundle; the dataset needs
   # observation.tactile.gelsight (scripts/xtrainer/add_tactile_to_dataset.py). See
-  # doc/tactile_integration.md.
+  # doc/archive/tactile_integration.md.
   use_tactile: false
   push_to_hub: false
 output_dir: outputs/train/xtrainer_pi05

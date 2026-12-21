@@ -1,10 +1,12 @@
 # 触觉接入：最小修改任务
 
+> **已归档（2026-12-21）**：任务 0 到 6 全部完成，第 8 节的后续工作已并入 [tactile_next_plan.md](../tactile_next_plan.md)。本文保留作设计记录：第 1 到 5 节的契约（观测和动作、保持不动的部分、依赖、GelSight 契约、数据流）仍然和代码一致，代码注释里的"第 N 节 / 任务 N"指的就是这里。实现结果、核对数据和时间线见 [触觉接入报告](../tactile_integration_report.md)。
+
 基座是未改过的 X-Trainer Pi05。这一版只接左臂：顶部相机、左手相机、一块 GelSight。触觉编码器只用 `Ref repo/lingbot-touch` 的冻结推理接口。本文是开工清单，不是实现。
 
 GelSight 的另一条接法是 Vision-Direct（`vision-direct` 分支的 `doc/vision_direct.md`）：RGB 直接作为图像进入 planner 和 Pi05，不用本文件的编码器。两条计划互斥，一个检查点只走其中一条。
 
-GelSight RGB 怎样变成触觉量，见 [GelSight 标记点编码](gelsight_marker_encoding.md)：每个控制帧得到 63 个标记点的 `[dx, dy, Z]`。本文引用它的结论，不重复其细节。
+GelSight RGB 怎样变成触觉量，见 [GelSight 标记点编码](../gelsight_marker_encoding.md)：每个控制帧得到 63 个标记点的 `[dx, dy, Z]`。本文引用它的结论，不重复其细节。
 
 第一批数据是 `dobot@192.168.20.118:~/Gelsight`：原始录制在 `datasets/Cup_top_1216/collect_data`（95 条，单臂格式 `xtrainer-single-arm-gelsight/1`），已转好的 LeRobot v3 在 `dataset_lerobot/Cup_top_1216`（GelSight 以视频 `observation.images.gelsight` 存储，`fps=42`）。
 
@@ -43,7 +45,7 @@ K 做成配置，默认 8。GelSight 的 RGB 帧留在传感器侧，按标记�
 - 控制频率 21 Hz，`chunk_size = 50`，`n_obs_steps = 1`。现有数据按约 42 Hz 录制，转换时隔一帧取一帧降到 21 Hz（见第 5 节），不是只改 `fps` 标签。
 - `use_visual_memory`、`use_proprioceptive_memory`、`use_relative_actions`、`empty_cameras`、RTC 训练（`rtc_training_max_delay = 0`）都保持关闭。推理侧的 guided RTC 按 `configs/xtrainer/deploy.yaml` 保持开启，只把它的动作前缀改成 7 维（见任务 6）。
 - Planner、`subtasks.yaml`、子任务文本、`run_real_planner.py` 的逻辑。这一版不支持 planner 闭环，见任务 6 的处理方式。
-- PaliGemma、动作专家、SigLIP 的结构。`train_pi05.yaml` 默认是全参微调；如果用 `--peft`，LoRA 目标模块不扩大到这些主干上。例外是停止头（[pi05_stop_head.md](pi05_stop_head.md)）：`train_pi05.py --stop-head` 用 LoRA，并把 PaliGemma 语言模型的注意力层 q/k/v/o 加进目标模块，SigLIP 仍然不加。
+- PaliGemma、动作专家、SigLIP 的结构。`train_pi05.yaml` 默认是全参微调；如果用 `--peft`，LoRA 目标模块不扩大到这些主干上。例外是停止头（[pi05_stop_head.md](../pi05_stop_head.md)）：`train_pi05.py --stop-head` 用 LoRA，并把 PaliGemma 语言模型的注意力层 q/k/v/o 加进目标模块，SigLIP 仍然不加。
 - LingBot-Touch 的权重和源码。只调用 `load_encoder`、`prepare_sensor_input`（需要几何变换时再加 `normalize_positions`）。编码器不注册成 `PI05Pytorch` 的子模块，避免它进入优化器和 `model.safetensors`。
 - 基座里右臂、右手相机的实现文件先留在仓库里（`realsense_camera.py`、`dobot_xtrainer.py`、`check_real_hardware.py`）。这一版的转换、训练校验、策略服务和 `run_real.py` 不打开它们。`dobot_xtrainer.py` 不用改：真机动作由 `environment.py` 自己切片后调用 `move_joints`，14 维的 `split_xtrainer_arm_action` 只在测试里用到。
 - `XTRAINER_RESET_POSE`（14 维）不改，另加左臂常量，见任务 6。
@@ -66,7 +68,7 @@ pip install --no-deps --no-build-isolation -e third_party/lingbot-touch
 
 GelSight 按传感原理属于视觉触觉。LingBot-Touch 自带的视觉触觉样例是 Sharpa 五指、每指 200 个标量点，预训练的视觉触觉布局是指尖球面上的 200、96、32 点，信号只有 Z（XY 恒为 0）。一块 GelSight 对不上这个样例。通用接口允许 `F=1`：调用方传 `finger_names=[<槽名>]` 和形状 `[1,M]` 的 `coverage_mask`，`prepare_sensor_input` 会自动把另外四指补成全零、`coverage_mask=False` 的空槽。不能把同一块胶的读数复制进去。LingBot-Touch 的指南明确写了：部分手输入的下游效果要单独验证。
 
-在改模型之前，先写一份 `configs/xtrainer/tactile.json`（草稿已在仓库里，`null` 字段是未定项）。缺任何一项就不要开始任务 4 以后的工作。"状态"一列标出哪些已由 [标记点编码](gelsight_marker_encoding.md) 定下。
+在改模型之前，先写一份 `configs/xtrainer/tactile.json`（草稿已在仓库里，`null` 字段是未定项）。缺任何一项就不要开始任务 4 以后的工作。"状态"一列标出哪些已由 [标记点编码](../gelsight_marker_encoding.md) 定下。
 
 LingBot-Touch 官方没有 GelSight 的适配。仓库、论文、Hugging Face 模型卡、项目主页和 GitHub issues 都没有给出 GelSight、DIGIT 或带标记点的平面胶的接法。论文只在相关工作里提到 GelSight；视觉触觉预训练数据来自 Sharpa Wave 的指尖形变图。模型卡只说明视觉触觉信号以"解码后的标量形变或强度放进 Z、XY 为 0"的方式输入，原始 RGB 不是输入。所以下面的对齐是我们自己定的，依据是它的通用接口和 XHand 适配器的做法。
 
@@ -128,7 +130,7 @@ GelSight 必须按录制帧对齐采样：每个控制帧一份。原始录制�
 
 ### 任务 0：冻结 GelSight 契约
 
-已完成：标记点编码和可视化（`tools/gelsight_visualize/`，见 [GelSight 标记点编码](gelsight_marker_encoding.md)），确定了布局、点位、信号定义、参考帧和时间窗。
+已完成：标记点编码和可视化（`tools/gelsight_visualize/`，见 [GelSight 标记点编码](../gelsight_marker_encoding.md)），确定了布局、点位、信号定义、参考帧和时间窗。
 
 剩下的：
 
@@ -358,7 +360,7 @@ GelSight 的读取方式已由采集端确定（V4L2 摄像头，见第 5 节）
 
 ## 8. 下一部分
 
-下一阶段的完整计划（含训练、滑移跟踪和需要真机的部分）见 `tactile_next_plan.md`。
+下一阶段的完整计划（含训练、滑移跟踪和需要真机的部分）见 [tactile_next_plan.md](../tactile_next_plan.md)。
 
 ### 8.1 复位姿态和锁轴
 

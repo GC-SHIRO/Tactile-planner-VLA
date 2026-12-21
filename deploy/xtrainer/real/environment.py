@@ -4,7 +4,7 @@ This layer owns real-hardware safety checks and resource cleanup. It deliberatel
 stays outside LeRobot's global Robot factory for the first deployment version.
 
 State and action are 7-dim: left joints 1-6 (rad) and the left gripper (0-1), the layout of
-doc/tactile_integration.md section 1. The right arm is not connected.
+doc/archive/tactile_integration.md section 1. The right arm is not connected.
 
 With a GelSight sensor, exactly one tactile frame is encoded per control step, like one dataset
 row per recorded step: ``get_observation`` encodes the newest frame (so the window it returns ends

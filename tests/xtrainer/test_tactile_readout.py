@@ -1,4 +1,4 @@
-"""Task 2: GelSight readout module (doc/tactile_integration.md). Runs on CPU; CUDA cases skip without a GPU.
+"""Task 2: GelSight readout module (doc/archive/tactile_integration.md). Runs on CPU; CUDA cases skip without a GPU.
 
 Tests that need LingBot-Touch build a tiny random ``TargetEncoder``; the released bundle is not required.
 """

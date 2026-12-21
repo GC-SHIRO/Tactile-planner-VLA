@@ -1,6 +1,6 @@
 # GelSight 标记点编码：RGB → 每点 (dx, dy, Z)
 
-本文记录把 GelSight Mini 的 RGB 画面编码成"每个标记点三个数"的做法。它是 [触觉接入计划](tactile_integration.md) 里"触觉量"的来源。数据集转换（`scripts/xtrainer/add_tactile_to_dataset.py`）和这些工具用的是同一份实现，以后真机客户端也用它。
+本文记录把 GelSight Mini 的 RGB 画面编码成"每个标记点三个数"的做法。它是 [触觉接入计划](archive/tactile_integration.md)（已归档，实现结果见 [触觉接入报告](tactile_integration_report.md)）里"触觉量"的来源。数据集转换（`scripts/xtrainer/add_tactile_to_dataset.py`、`convert_raw_to_lerobot.py --tactile`）、真机客户端（`deploy/xtrainer/real/hardware/tactile.py`）和这些工具用的是同一份实现（`deploy/xtrainer/real/hardware/gelsight_markers.py`）。本文里的"计划第 N 节"指归档的那份计划。
 
 编码本身在 `deploy/xtrainer/real/hardware/gelsight_markers.py`：标记点检测、点阵拟合（`check_reference` 要求 7×9、63 个点）、跟踪、Z，以及按 `tactile.json` 换成存储单位的 `load_contract` / `to_stored`。只依赖 numpy 和 opencv。工具在 `tools/gelsight_visualize/`：
 

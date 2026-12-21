@@ -1,6 +1,6 @@
 """GelSight readout for Pi05: frozen LingBot-Touch encoder helpers and a trainable query readout.
 
-See ``doc/tactile_integration.md`` (sections 1, 2, 4 and tasks 2/3). The encoder stays outside the
+See ``doc/archive/tactile_integration.md`` (sections 1, 2, 4 and tasks 2/3). The encoder stays outside the
 policy's module tree; only :class:`TactileReadout` is trained and saved with the policy.
 
 LingBot-Touch (``tactile_jepa_inference``, ``data_interfaces``) is imported lazily inside the helpers
@@ -27,7 +27,7 @@ ROTATION_ATOL = 1e-6  # same tolerance as PI05Config's tactile_signal_rotation c
 _INSTALL_HINT = (
     'pip install --no-deps -e "<path to lingbot-touch>" '
     '(e.g. pip install --no-deps -e "E:\\X-Trainer\\VTLAs\\Ref repo\\lingbot-touch"; '
-    "see doc/tactile_integration.md section 3)"
+    "see doc/archive/tactile_integration.md section 3)"
 )
 
 

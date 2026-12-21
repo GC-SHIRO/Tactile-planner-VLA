@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-# Left arm only (doc/tactile_integration.md section 1): two cameras, 7 joints, optional GelSight.
+# Left arm only (doc/archive/tactile_integration.md section 1): two cameras, 7 joints, optional GelSight.
 CAMERA_KEYS = {f"observation.images.{name}" for name in ("top", "left_wrist")}
 JOINT_NAMES = [f"left_joint{i}.pos" for i in range(1, 7)] + ["left_gripper.pos"]
 STATE_DIM = len(JOINT_NAMES)
@@ -95,7 +95,7 @@ def tactile_policy_overrides(contract_path=TACTILE_CONTRACT, root=ROOT):
     for name, key in (("encoder.pt", "bundle_sha256"), ("config.json", "bundle_config_sha256")):
         path = bundle / name
         if not path.is_file():
-            raise FileNotFoundError(f"{path} is missing; download the LingBot-Touch bundle (doc/tactile_integration.md section 3)")
+            raise FileNotFoundError(f"{path} is missing; download the LingBot-Touch bundle (doc/archive/tactile_integration.md section 3)")
         if sha256_file(path) != encoder[key]:
             raise ValueError(f"{path} does not match {contract_path} encoder.{key}")
     return {

@@ -4,7 +4,7 @@
 The server metadata decides whether GelSight is used: a checkpoint trained with touch advertises
 its window and this client then opens the Mini, takes the reference frame after the startup reset
 pose (gripper open, nothing touching the gel), and sends the [window, 63, 3] tactile window with
-every request (doc/tactile_integration.md, task 6).
+every request (doc/archive/tactile_integration.md, task 6).
 
 A server whose checkpoint has the stop head (metadata ``stop_head``, doc/pi05_stop_head.md) returns
 ``stop_prob`` with each chunk; it is logged, and with ``--stop-threshold`` the run ends once it stays at

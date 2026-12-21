@@ -102,7 +102,7 @@ class PI05Config(PreTrainedConfig):
     memory_stride: int = 30
     memory_temporal_attention_every: int = 4
 
-    # Tactile input (doc/tactile_integration.md, contract draft configs/xtrainer/tactile.json).
+    # Tactile input (doc/archive/tactile_integration.md, contract draft configs/xtrainer/tactile.json).
     # One GelSight sensor gives an (M, 3) marker signal per frame under TACTILE_GELSIGHT_KEY.
     # A frozen LingBot-Touch encoder, held outside the policy's nn.Module tree (never a
     # registered submodule, so it is neither optimized nor saved in model.safetensors), encodes

@@ -610,7 +610,7 @@ def save_jpeg(image: np.ndarray, path: Path) -> None:
 UNSUPPORTED = (
     "run_real_planner.py does not support the left-arm tactile version: run_real.py now drives the left arm "
     "only (7-dim state, top + left_wrist cameras, optional GelSight) and this planner loop still expects the "
-    "dual-arm robot. Use run_real.py; see doc/tactile_integration.md, task 6."
+    "dual-arm robot. Use run_real.py; see doc/archive/tactile_integration.md, task 6."
 )
 
 
