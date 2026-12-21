@@ -25,7 +25,7 @@
 
 ### 2.2 训练
 
-- 标签：每帧的 `phase_index`（0 = continue，1 = done），int64，shape `[1]`，算交叉熵前 squeeze。规则用 v3：done 从最后一次抓握里打滑起算，一直到结尾（见 `phase_labels_v3_dataset_handoff.md`）。数据集用 `Cup_top_1216_phases_21hz_v3_tactile`。
+- 标签：每帧的 `phase_index`（0 = continue，1 = done），int64，shape `[1]`，算交叉熵前 squeeze。规则用 v3：done 从最后一次抓握里打滑起算，一直到结尾（见 `archive/phase_labels_v3_dataset_handoff.md`）。数据集用 `Cup_top_1216_phases_21hz_v3_tactile`。
 - 两个词：continue 和 stop 各对应一个 token id，具体选哪两个词在实现时用分词器确认，必须各自是单个 token。LoRA 下嵌入冻结，选常用词也不会改动它们的嵌入；优先选语义贴近的词，让预训练的 lm_head 一开始就有区分度。
 - 损失：`L = L_flow + λ · CE(softmax([z_continue, z_stop]), phase_index)`。
   - 交叉熵设 `ignore_index=-1`（`--keep-unapproved` 生成的数据里有 -1）。
@@ -87,9 +87,9 @@
 3. `train_pi05.py`：`--stop-head` 开关（自动带上覆盖主干的 LoRA 参数）、`phase_index` 校验、`--dry-run` 能打印完整命令。同步改 README 6.1 节和 `tactile_integration.md` 第 2 节的 LoRA 约定。
 4. 推理服务和执行循环：响应里的 `stop_prob`、metadata；`execute_chunks` 里的时间窗停止判断、RTC 的按步数请求条件和日志；`run_real.py` 的 `--stop-threshold`、`--stop-hold-s`、`--rtc-request-every` 和 task 比对。用 `serve_mock_policy.py` 模拟 `stop_prob` 做端到端测试。
 5. 离线评估脚本：读检查点和留出 episode，按第 3 节输出统计、网格扫描结果和曲线图。
-6. 训练（A2）：带触觉和不带触觉，都开停止头，在 5090 上用 LoRA（覆盖主干），两组 LoRA 设置相同。等 v3 数据集完成。
+6. 训练（A2）：带触觉和不带触觉，都开停止头，在 5090 上用 LoRA（覆盖主干），两组 LoRA 设置相同。v3 数据集已完成（2026-12-21）。
 
-第 1 到 5 步不依赖 v3 数据，可以先做；第 6 步要等 v3。
+第 1 到 5 步不依赖 v3 数据，可以先做；v3 已就绪，第 6 步也不再受数据阻塞。
 
 ## 5. 风险
 
