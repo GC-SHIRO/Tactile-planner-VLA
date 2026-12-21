@@ -46,7 +46,7 @@ class FakeCamera:
 
 
 def cameras():
-    return {n: FakeCamera(f"observation.images.{n}") for n in ("top", "left_wrist", "right_wrist")}
+    return {n: FakeCamera(f"observation.images.{n}") for n in ("top", "left_wrist")}
 
 
 def make_app(tmp_path, monkeypatch, replies, argv=("--planner-only",)):

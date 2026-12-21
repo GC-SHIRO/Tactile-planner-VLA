@@ -52,7 +52,7 @@ for _path in (SCRIPT_DIR, REPO_ROOT, REPO_ROOT / "tools" / "planner"):
 import run_real as rr
 from planner_common import DEFAULT_PROMPT, PlannerSession, PlannerStep, load_settings, make_planner
 
-from deploy.xtrainer.real.hardware.realsense_camera import build_xtrainer_cameras, read_camera_observations
+from deploy.xtrainer.real.hardware.realsense_camera import read_camera_observations
 
 UI = logging.getLogger("planner_ui")
 DEFAULT_LOG_ROOT = REPO_ROOT / "outputs" / "xtrainer" / "planner_runs"
@@ -274,14 +274,8 @@ class App:
         self.say(f"日志目录 {self.log_dir}" if self.log_dir else "未写日志文件（需要时加 --planner-log）")
         self.say(f"planner {a.planner_api_base} model={a.planner_model} 间隔 {self.settings.interval_s}s "
                  f"历史 {self.settings.history} 目标 '{self.session.goal}'")
-        rr.set_rotate_right_wrist(a.rotate_right_wrist)
-        self.say("右手相机画面旋转 180°：" + ("开（匹配未做 5.2 纠正的数据集，如 Box_280）" if a.rotate_right_wrist
-                                          else "关（需要时加 --rotate-right-wrist）"))
         if a.planner_only:
-            self.cameras = build_xtrainer_cameras(
-                top_serial=a.camera_top_serial, left_wrist_serial=a.camera_left_wrist_serial,
-                right_wrist_serial=a.camera_right_wrist_serial, width=a.camera_width, height=a.camera_height,
-                fps=a.camera_fps, warmup_frames=a.camera_warmup_frames)
+            self.cameras = rr.build_cameras(a)
             for camera in self.cameras.values():
                 await asyncio.to_thread(camera.connect)
             self.say("相机已连接（planner-only：不连机械臂和 Pi05）")

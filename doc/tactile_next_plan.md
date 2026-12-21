@@ -41,12 +41,9 @@
 
 按 [gelsight_depth_route.md](gelsight_depth_route.md)，先只做离线实验，主线不等它。
 
-### A5. 清理旧代码
+### A5. 清理旧代码（已完成）
 
-- 14 维的 `split_xtrainer_arm_action`（在 `dobot_xtrainer.py` 里，只有 `test_dobot_protocol.py` 用到）。
-- 三路相机的 `build_xtrainer_cameras` 和 `RIGHT_WRIST_CAMERA_SERIAL`（在 `realsense_camera.py` 里），还被 `tools/capture_policy_cameras.py` 和已停用的 `run_real_planner.py` 引用。`capture_policy_cameras.py` 要么改成两路相机，要么注明只适用于旧的双臂版本。
-
-优先级低，随时可以做。
+删掉了 14 维的 `split_xtrainer_arm_action`、三路相机的 `build_xtrainer_cameras` 和右手相机配置。`tools/capture_policy_cameras.py` 改成两路相机，和 `run_real.py` 共用 `build_cameras`；实机还没跑过，放到 B1 一起检查。已停用的 `run_real_planner.py` 只去掉了对这些旧代码的引用，仍然不能运行。
 
 ### A6. Planner（本轮不做）
 
@@ -67,6 +64,7 @@
 
 - 接上 GelSight 后运行 `python scripts/xtrainer/check_real_hardware.py --execute --gelsight`：先检查点阵和编码耗时，再关掉 GelSight 测关节和夹爪。
 - RealSense 默认 90 fps，和采集时一致；打不开就加 `--camera-fps 30` 并记下来。
+- 运行 `python tools/capture_policy_cameras.py --dataset <v3 数据集>`，把两路相机的实时画面和训练帧并排存成图，确认方向和裁剪一致。
 - 采一段无接触画面，确认 62 个非坏角点的 Z 中位数约为 2.4（契约里的基线）。超过 3 说明参考帧或预热有问题。
 
 ### B2. 复位姿态和锁轴
@@ -81,6 +79,5 @@
 
 ## 顺序
 
-- 现在：A5 随时可以做。
 - 有训练机器后：A2 第 1 到 6 步。
 - 回到机器旁：B1，然后 B2，最后 B3（B3 需要 A2 的检查点和选好的 θ、T）。

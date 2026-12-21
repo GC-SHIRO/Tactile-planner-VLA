@@ -11,7 +11,6 @@ import numpy as np
 
 TOP_CAMERA_SERIAL = "409122273405"
 LEFT_WRIST_CAMERA_SERIAL = "412622272997"
-RIGHT_WRIST_CAMERA_SERIAL = "412622271417"
 
 
 @dataclass(frozen=True)
@@ -35,11 +34,6 @@ DEFAULT_XTRAINER_CAMERA_CONFIGS: dict[str, XTrainerRealSenseCameraConfig] = {
         name="left_wrist",
         serial=LEFT_WRIST_CAMERA_SERIAL,
         observation_key="observation.images.left_wrist",
-    ),
-    "right_wrist": XTrainerRealSenseCameraConfig(
-        name="right_wrist",
-        serial=RIGHT_WRIST_CAMERA_SERIAL,
-        observation_key="observation.images.right_wrist",
     ),
 }
 
@@ -109,48 +103,6 @@ class XTrainerRealSenseCamera:
         from lerobot.cameras.realsense import RealSenseCamera, RealSenseCameraConfig
 
         return self._camera_factory or RealSenseCamera, self._camera_config_factory or RealSenseCameraConfig
-
-
-def build_xtrainer_cameras(
-    *,
-    top_serial: str = TOP_CAMERA_SERIAL,
-    left_wrist_serial: str = LEFT_WRIST_CAMERA_SERIAL,
-    right_wrist_serial: str = RIGHT_WRIST_CAMERA_SERIAL,
-    width: int = 640,
-    height: int = 480,
-    fps: int = 30,
-    warmup_frames: int = 10,
-) -> dict[str, XTrainerRealSenseCamera]:
-    configs = {
-        "top": XTrainerRealSenseCameraConfig(
-            name="top",
-            serial=top_serial,
-            observation_key="observation.images.top",
-            width=width,
-            height=height,
-            fps=fps,
-            warmup_frames=warmup_frames,
-        ),
-        "left_wrist": XTrainerRealSenseCameraConfig(
-            name="left_wrist",
-            serial=left_wrist_serial,
-            observation_key="observation.images.left_wrist",
-            width=width,
-            height=height,
-            fps=fps,
-            warmup_frames=warmup_frames,
-        ),
-        "right_wrist": XTrainerRealSenseCameraConfig(
-            name="right_wrist",
-            serial=right_wrist_serial,
-            observation_key="observation.images.right_wrist",
-            width=width,
-            height=height,
-            fps=fps,
-            warmup_frames=warmup_frames,
-        ),
-    }
-    return {name: XTrainerRealSenseCamera(config) for name, config in configs.items()}
 
 
 def read_camera_observations(cameras: dict[str, XTrainerRealSenseCamera]) -> dict[str, np.ndarray]:

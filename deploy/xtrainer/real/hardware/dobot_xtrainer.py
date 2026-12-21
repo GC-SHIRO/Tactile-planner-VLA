@@ -1,4 +1,4 @@
-"""Dobot TCP helpers for X-trainer dual-arm deployment."""
+"""Dobot TCP helpers for X-trainer deployment."""
 
 from __future__ import annotations
 
@@ -230,19 +230,6 @@ class XTrainerDobotArm:
             control_hz=control_hz,
         )
         return cls(config=config, socket_factory=socket_factory)
-
-
-def split_xtrainer_arm_action(action: np.ndarray | list[float], side: str) -> np.ndarray:
-    """Extract the 6-DOF Dobot command from a 14-D X-trainer action."""
-
-    array = np.asarray(action, dtype=np.float64)
-    if array.shape != (14,):
-        raise ValueError(f"X-trainer action must have shape (14,), got {array.shape}")
-    if side == "left":
-        return array[:6]
-    if side == "right":
-        return array[7:13]
-    raise ValueError(f"side must be 'left' or 'right', got {side!r}")
 
 
 def make_joint_command(joints_deg: np.ndarray | list[float], *, duration_s: float = DEFAULT_SERVO_J_TIME_S) -> str:

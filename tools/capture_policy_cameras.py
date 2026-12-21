@@ -1,11 +1,11 @@
-"""Save the three camera images exactly as Pi05 receives them, next to training frames.
+"""Save the two camera images (top, left wrist) exactly as Pi05 receives them, next to training frames.
 
 Opens only the RealSense cameras (no arms, no grippers). The live images go through the
-same transform run_real / run_real_planner apply before sending to the policy
+same transform run_real applies before sending to the policy
 (``policy_images``), so the output shows what the model actually sees.
 
-    python tools/capture_policy_cameras.py --dataset ~/dataset/Box_280 --episode 0 --time 12 \
-        --out outputs/xtrainer/camera_check.jpg
+    python tools/capture_policy_cameras.py --dataset ~/Gelsight/dataset_lerobot/Cup_top_1216_phases_21hz_v3_tactile \
+        --episode 0 --time 12 --out outputs/xtrainer/camera_check.jpg
 
 Top row: live (policy input). Bottom row: the same cameras in the training dataset.
 """
@@ -23,7 +23,7 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-CAMS = ("top", "left_wrist", "right_wrist")
+CAMS = ("top", "left_wrist")
 
 
 def load_run_real():
@@ -35,12 +35,8 @@ def load_run_real():
 
 
 def live_images(args) -> dict[str, np.ndarray]:
-    from deploy.xtrainer.real.hardware.realsense_camera import build_xtrainer_cameras
-
     run_real = load_run_real()
-    run_real.set_rotate_right_wrist(args.rotate_right_wrist)
-    cameras = build_xtrainer_cameras(top_serial=args.top_serial, left_wrist_serial=args.left_wrist_serial,
-                                     right_wrist_serial=args.right_wrist_serial)
+    cameras = run_real.build_cameras(args)
     try:
         observation = {}
         for name, camera in cameras.items():
@@ -75,17 +71,16 @@ def main():
     ap.add_argument("--episode", type=int, default=0)
     ap.add_argument("--time", type=float, default=12.0, help="seconds into the episode for the training frame")
     ap.add_argument("--out", type=Path, default=ROOT / "outputs/xtrainer/camera_check.jpg")
-    from deploy.xtrainer.real.hardware.realsense_camera import (
-        LEFT_WRIST_CAMERA_SERIAL, RIGHT_WRIST_CAMERA_SERIAL, TOP_CAMERA_SERIAL)
-    ap.add_argument("--top-serial", default=TOP_CAMERA_SERIAL)
-    ap.add_argument("--left-wrist-serial", default=LEFT_WRIST_CAMERA_SERIAL)
-    ap.add_argument("--right-wrist-serial", default=RIGHT_WRIST_CAMERA_SERIAL)
-    ap.add_argument("--rotate-right-wrist", action="store_true",
-                    help="same switch as run_real / run_real_planner")
+    from deploy.xtrainer.real.hardware.realsense_camera import LEFT_WRIST_CAMERA_SERIAL, TOP_CAMERA_SERIAL
+    ap.add_argument("--camera-top-serial", default=TOP_CAMERA_SERIAL)
+    ap.add_argument("--camera-left-wrist-serial", default=LEFT_WRIST_CAMERA_SERIAL)
+    ap.add_argument("--camera-fps", type=int, default=90, help="same default as run_real")
+    ap.add_argument("--camera-width", type=int, default=640)
+    ap.add_argument("--camera-height", type=int, default=480)
+    ap.add_argument("--camera-warmup-frames", type=int, default=10)
     args = ap.parse_args()
 
-    live = "live (policy input, right rotated)" if args.rotate_right_wrist else "live (policy input)"
-    rows = [(live, live_images(args)),
+    rows = [("live (policy input)", live_images(args)),
             (f"train ep{args.episode} t={args.time:g}s", dataset_images(args.dataset.expanduser(), args.episode, args.time))]
     w, h = 320, 240
     sheet = Image.new("RGB", (w * len(CAMS), h * len(rows)))

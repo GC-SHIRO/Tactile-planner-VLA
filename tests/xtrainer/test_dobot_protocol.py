@@ -7,7 +7,6 @@ from deploy.xtrainer.real.hardware.dobot_xtrainer import (
     XTrainerDobotArm,
     make_joint_command,
     parse_dobot_response,
-    split_xtrainer_arm_action,
 )
 
 
@@ -104,13 +103,6 @@ def test_dobot_partial_connection_failure_closes_opened_socket():
     assert FakeSocket.created[0].closed is True
 
 
-def test_split_xtrainer_arm_action_uses_fixed_indices():
-    action = np.arange(14, dtype=np.float32)
-
-    np.testing.assert_array_equal(split_xtrainer_arm_action(action, "left"), np.arange(6))
-    np.testing.assert_array_equal(split_xtrainer_arm_action(action, "right"), np.arange(7, 13))
-
-
 def test_make_joint_command_rejects_bad_shape():
     with pytest.raises(ValueError):
         make_joint_command([1, 2, 3])
@@ -127,8 +119,7 @@ def test_default_realsense_serials_map_to_observation_keys():
     assert DEFAULT_XTRAINER_CAMERA_CONFIGS["top"].observation_key == "observation.images.top"
     assert DEFAULT_XTRAINER_CAMERA_CONFIGS["left_wrist"].serial == "412622272997"
     assert DEFAULT_XTRAINER_CAMERA_CONFIGS["left_wrist"].observation_key == "observation.images.left_wrist"
-    assert DEFAULT_XTRAINER_CAMERA_CONFIGS["right_wrist"].serial == "412622271417"
-    assert DEFAULT_XTRAINER_CAMERA_CONFIGS["right_wrist"].observation_key == "observation.images.right_wrist"
+    assert set(DEFAULT_XTRAINER_CAMERA_CONFIGS) == {"top", "left_wrist"}
 
 
 def test_servoj_duration_tracks_control_frequency():
