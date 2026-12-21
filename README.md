@@ -206,6 +206,29 @@ python scripts/xtrainer/eval_stop_head.py --compare outputs/eval/touch outputs/e
 
 输出 `probs.npz`（每帧的 stop_prob、标签、夹爪状态）、`summary.json`（逐帧 AUC 和最好的参数组合）、`grid.csv`（θ × T × 请求间隔的网格：打滑后多久停、漏停率、在倒数第二次抓握里和更早误停的比例）和 `curves/` 下每条 episode 的曲线。抓握按夹爪状态 < 0.8 划分。`--probs probs.npz` 只重算网格，不跑模型。
 
+### 6.3 动作误差和触觉消融
+
+```bash
+python scripts/xtrainer/eval_offline.py --checkpoint outputs/train/pi05_touch_stop/checkpoints/last/pretrained_model \
+  --dataset-root $D --output-dir outputs/eval_offline/touch   # LoRA 检查点加 --base-model models/pi05-base
+python scripts/xtrainer/eval_offline.py --compare outputs/eval_offline/touch outputs/eval_offline/no_touch
+```
+
+默认同样读留出的 episode。每 5 帧取一帧，打滑后（`phase_index` 为 1）的帧全取（`--stride`、`--done-stride`），汇总时按步长加权。误差是预测动作和录制动作之差的绝对值，单位是 rad 和夹爪开度，分别统计前 8、16、50 步（`--horizons`）。
+
+带触觉的检查点每帧跑四次，只换触觉窗口，去噪噪声相同：
+
+| 条件 | 触觉窗口 |
+|---|---|
+| `own` | 原来的窗口 |
+| `zero` | 全零。真实数据里没有这种输入，只能说明模型读了触觉 |
+| `swap` | 另一条 episode 的窗口，夹爪开合状态相同 |
+| `flip` | 另一条 episode 的窗口，`phase_index` 相反，夹爪闭合 |
+
+`hold` 是保持当前姿态不动的误差，作参照。`change_*` 是预测相对 `own` 的变化，`episodes_worse_*` 是误差比 `own` 大的 episode 数。没训练过的模型换掉触觉后预测也会变，所以要看误差是否变大，不能只看 `change_*`。
+
+输出 `predictions.npz`（全部预测）、`errors.csv`（每个关节）和 `summary.json`。`--predictions predictions.npz` 只重算统计，不跑模型。`--compare` 要求各次评估的帧和种子相同，否则报错；`episodes_worse_*` 以第一个目录为基准。
+
 ## 7. 策略服务（GPU 机器）
 
 ```bash

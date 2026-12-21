@@ -11,6 +11,7 @@
 - A3 第 1 步：滑移段跟踪的统计。其余部分按你的决定搁置，见下文 A3。
 - A6：本轮不启用 planner，停止信号改由 Pi05 自己输出。v3 标签数据集已经生成，并上传了 Hugging Face。
 - Pi05 停止头：设计文档 [pi05_stop_head.md](pi05_stop_head.md) 的第 1 到 5 步全部完成，包括训练入口、推理服务、真机机械停止和离线评估脚本。
+- 动作误差和触觉消融脚本 `scripts/xtrainer/eval_offline.py`，见 A2 第 5 步。
 
 ## A. 现在可以做
 
@@ -26,10 +27,10 @@
    - 检查点里记下了 `tactile_bundle`、两个 sha256、`stop_head`、`stop_token_ids` 和 `dataset.exclude_episodes`。
 3. **正式训练两组**：一组带触觉（`--tactile --stop-head`），一组不带（只加 `--stop-head`）。两组的步数、超参、LoRA 设置和留出 episode 都相同。
 4. **停止头离线评估**（脚本已就绪）：两个检查点都跑一遍 `scripts/xtrainer/eval_stop_head.py`，再用 `--compare` 并排比较。看逐帧 AUC、打滑后多久停、漏停率、误停率，从网格里选出真机用的 θ、T 和请求间隔。
-5. **动作误差和触觉消融**（脚本**还没写**，现在就能写）：新写 `scripts/xtrainer/eval_offline.py`，在留出的 episode 上：
-   - 比较两个检查点的动作误差，重点看关节 6 和夹爪，并按 `phase_index` 分段统计（打滑以后那段最关心）；
-   - 对同一个触觉检查点，把触觉窗口清零，或换成别的 episode 的窗口，看动作误差和 `stop_prob` 变多少，以此确认模型真的在用触觉；
-   - 走和服务端相同的 `PI05XTrainerPolicy` 加载路径（LoRA、模型包核对都复用），数据读取复用 `eval_stop_head.py` 的做法。
+5. **动作误差和触觉消融**（脚本已就绪）：两个检查点都跑一遍 `scripts/xtrainer/eval_offline.py`，再用 `--compare` 并排比较，用法见 README 6.3。
+   - 比较两个检查点时看关节 6 和夹爪的误差，重点是 `done` 段（打滑以后）和 `continue_closed` 段（夹紧但还没打滑）；
+   - 触觉检查点会自动再跑 `zero`、`swap`、`flip` 三种消融。**只看预测变了多少不够**：没训练过的模型换掉触觉窗口，预测也会变。要看换掉以后误差是不是在多数 episode 上变大，以及 `flip` 时 `stop_prob` 是不是跟着触觉窗口走；
+   - 留出的 episode 只有 5 条左右，差别小的时候不要下结论。
 6. **部署前检查**：把检查点拷到 118，用 `serve_policy.py --tactile-bundle ... --base-model ...` 加载（LoRA 检查点要指定基座）。确认 `/metadata` 里有 `stop_head: true` 和 `train_tasks: ["Tighten the cup lid."]`，再拿真实观测各请求两次，其中一次带 RTC 衔接。
 
 ### A3. 滑移段的跟踪（搁置）
@@ -80,6 +81,6 @@
 
 ## 顺序
 
-- 现在：A2 第 5 步（写 `eval_offline.py`），A5 随时可以做。
-- 有训练机器后：A2 第 1 到 4 步，再做第 6 步。
+- 现在：A5 随时可以做。
+- 有训练机器后：A2 第 1 到 6 步。
 - 回到机器旁：B1，然后 B2，最后 B3（B3 需要 A2 的检查点和选好的 θ、T）。
