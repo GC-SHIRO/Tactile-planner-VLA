@@ -26,7 +26,11 @@ async def serve(args):
     if tactile_bundle and not Path(tactile_bundle).is_absolute():
         tactile_bundle = ROOT / tactile_bundle
     adapter = PI05XTrainerPolicy(checkpoint, args.device or policy["device"], count, rtc=policy.get("rtc"),
-                                 base_model=args.base_model, tactile_bundle=tactile_bundle)
+                                 base_model=args.base_model, tactile_bundle=tactile_bundle,
+                                 train_tasks=args.train_task)
+    if adapter.stop_head:
+        logging.info("Stop head on (token ids %s); training tasks %s", adapter.stop_token_ids,
+                     adapter.train_tasks or "unknown (pass --train-task)")
     server = XTrainerWebSocketPolicyServer(
         adapter, host=args.host or network["host"],
         port=args.port if args.port is not None else network["port"],
@@ -47,6 +51,10 @@ def main():
     parser.add_argument("--base-model", help="Pi05 base for a LoRA checkpoint (default: the path recorded in adapter_config.json)")
     parser.add_argument("--tactile-bundle", help="LingBot-Touch bundle for a touch checkpoint (default: the "
                         "path recorded at training time; both sha256 values are always checked)")
+    parser.add_argument("--train-task", action="append",
+                        help="Task text the checkpoint was trained with (repeatable). Published in metadata so "
+                             "run_real.py can check --task for a stop-head checkpoint; default: read from the "
+                             "dataset recorded in the checkpoint's train_config.json when it exists here")
     parser.add_argument("--device")
     parser.add_argument("--host")
     parser.add_argument("--port", type=int)

@@ -165,6 +165,23 @@ def _no_grad_if(enabled: bool):
     return torch.no_grad() if enabled else nullcontext()
 
 
+def stop_readout_index(prefix_len: int, masks: Tensor) -> Tensor:
+    """Prefix position of the last valid language token, ``[B]`` (stop head readout, doc/pi05_stop_head.md).
+
+    The language tokens are the last ``masks.shape[1]`` prefix entries and are right-padded by the
+    Pi05 tokenizer step, so the last valid one is ``lang_start + masks.sum(-1) - 1``. Left padding or
+    gaps would put the readout on a pad token; both are rejected.
+    """
+    masks = masks.bool()
+    valid = masks.sum(dim=-1)
+    if bool((valid == 0).any()):
+        raise ValueError("stop head: a sample has no valid language token")
+    expected = torch.arange(masks.shape[1], device=masks.device)[None, :] < valid[:, None]
+    if not torch.equal(masks, expected):
+        raise ValueError("stop head: language tokens must be right-padded (valid tokens first)")
+    return prefix_len - masks.shape[1] + valid - 1
+
+
 def _joint_attention(
     self_attn, query_states, key_states, value_states, attention_mask, scaling, fp32_attention
 ):
@@ -910,6 +927,20 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
 
         return action_emb, pad_masks, att_masks, adarms_cond
 
+    def stop_logits(self, prefix_out: Tensor, masks: Tensor) -> Tensor:
+        """``[B, 2]`` float32 logits ``[z_continue, z_stop]`` from the final-normed prefix output.
+
+        PaliGemma's ``lm_head`` is tied to the input embeddings, so the logits are the last valid
+        language token's hidden state times the two embedding rows; no parameter is added.
+        """
+        if not self.config.stop_head:
+            raise RuntimeError("stop_logits needs a model built with stop_head=True")
+        index = stop_readout_index(prefix_out.shape[1], masks.to(prefix_out.device))
+        hidden = prefix_out[torch.arange(prefix_out.shape[0], device=prefix_out.device), index]
+        embedding = self.paligemma_with_expert.paligemma.model.language_model.get_input_embeddings().weight
+        ids = torch.as_tensor(self.config.stop_token_ids, dtype=torch.long, device=embedding.device)
+        return hidden.float() @ embedding.index_select(0, ids).float().T
+
     def forward(
         self,
         images,
@@ -924,8 +955,13 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
         state_masks=None,
         tactile_latent=None,
         tactile_time_id=None,
-    ) -> Tensor:
-        """Do a full training forward pass and compute the loss."""
+        return_stop_logits: bool = False,
+    ) -> Tensor | tuple[Tensor, Tensor]:
+        """Do a full training forward pass and compute the loss.
+
+        With ``return_stop_logits`` (stop head) also returns the ``[B, 2]`` stop logits read from the
+        prefix output of the same joint pass (after the final RMSNorm).
+        """
         x_t, u_t, model_time = make_flow_matching_inputs(
             actions, noise, time, convention=FlowConvention.NOISE_AT_ONE, prefix_mask=prefix_mask
         )
@@ -951,7 +987,7 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
         att_2d_masks_4d = self._prepare_attention_masks_4d(att_2d_masks)
 
         def forward_func(prefix_embs, suffix_embs, att_2d_masks_4d, position_ids, adarms_cond):
-            (_, suffix_out), _ = self.paligemma_with_expert.forward(
+            (prefix_out, suffix_out), _ = self.paligemma_with_expert.forward(
                 attention_mask=att_2d_masks_4d,
                 position_ids=position_ids,
                 past_key_values=None,
@@ -959,11 +995,19 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
                 use_cache=False,
                 adarms_cond=[None, adarms_cond],
             )
+            if return_stop_logits:
+                return prefix_out, suffix_out
             return suffix_out
 
-        suffix_out = self._apply_checkpoint(
+        outputs = self._apply_checkpoint(
             forward_func, prefix_embs, suffix_embs, att_2d_masks_4d, position_ids, adarms_cond
         )
+        stop_logits = None
+        if return_stop_logits:
+            prefix_out, suffix_out = outputs
+            stop_logits = self.stop_logits(prefix_out, masks)
+        else:
+            suffix_out = outputs
 
         suffix_out = suffix_out[:, -self.config.chunk_size :]
         suffix_out = suffix_out.to(dtype=torch.float32)
@@ -973,7 +1017,10 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
 
         v_t = self._apply_checkpoint(action_out_proj_func, suffix_out)
 
-        return F.mse_loss(u_t, v_t, reduction="none")
+        losses = F.mse_loss(u_t, v_t, reduction="none")
+        if return_stop_logits:
+            return losses, stop_logits
+        return losses
 
     @torch.no_grad()  # see openpi `sample_actions` (slightly adapted)
     def sample_actions(
@@ -988,9 +1035,15 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
         num_steps=None,
         tactile_latent=None,
         tactile_time_id=None,
+        return_stop_prob: bool | str = False,
         **kwargs: Unpack[RTCActionSelectKwargs],
-    ) -> Tensor:
-        """Do a full inference forward and compute the action."""
+    ) -> Tensor | tuple[Tensor, Tensor]:
+        """Do a full inference forward and compute the action.
+
+        With ``return_stop_prob`` (stop head) returns ``(actions, stop_prob)``; ``stop_prob`` ``[B]`` is
+        read from the prefix pass that fills the KV cache, so it costs one matrix-vector product.
+        ``return_stop_prob="only"`` returns ``stop_prob`` right after the prefix pass, without denoising.
+        """
         if num_steps is None:
             num_steps = self.config.num_inference_steps
 
@@ -1016,13 +1069,16 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
         prefix_att_2d_masks_4d = self._prepare_attention_masks_4d(prefix_att_2d_masks, dtype=mask_dtype)
         self.paligemma_with_expert.paligemma.model.language_model.config._attn_implementation = "eager"  # noqa: SLF001
 
-        _, past_key_values = self.paligemma_with_expert.forward(
+        (prefix_out, _), past_key_values = self.paligemma_with_expert.forward(
             attention_mask=prefix_att_2d_masks_4d,
             position_ids=prefix_position_ids,
             past_key_values=None,
             inputs_embeds=[prefix_embs, None],
             use_cache=True,
         )
+        stop_prob = torch.softmax(self.stop_logits(prefix_out, masks), dim=-1)[:, 1] if return_stop_prob else None
+        if return_stop_prob == "only":
+            return stop_prob
 
         rtc_mode = "guided"
         trained_prefix = trained_prefix_mask = None
@@ -1046,7 +1102,7 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
                     training_max_delay,
                 )
 
-        return euler_integrate(
+        actions = euler_integrate(
             lambda input_x_t, current_timestep: self.denoise_step(
                 prefix_pad_masks=prefix_pad_masks,
                 past_key_values=past_key_values,
@@ -1064,6 +1120,9 @@ class PI05Pytorch(nn.Module):  # see openpi `PI0Pytorch`
             hard_prefix_mask=trained_prefix_mask,
             precompute_times=self.precompute_denoise_times,
         )
+        if return_stop_prob:
+            return actions, stop_prob
+        return actions
 
     def denoise_step(
         self,
@@ -1647,6 +1706,35 @@ class PI05Policy(PreTrainedPolicy):
         self, batch: dict[str, Tensor], **kwargs: Unpack[RTCActionSelectKwargs]
     ) -> Tensor:
         """Predict a chunk of actions given environment observations."""
+        return self._predict_chunk(batch, return_stop_prob=False, **kwargs)
+
+    @torch.no_grad()
+    def predict_action_chunk_with_stop(
+        self, batch: dict[str, Tensor], **kwargs: Unpack[RTCActionSelectKwargs]
+    ) -> tuple[Tensor, Tensor]:
+        """``(actions, stop_prob)``: the action chunk and the stop head's ``P(stop)`` ``[B]``."""
+        if not self.config.stop_head:
+            raise RuntimeError("predict_action_chunk_with_stop needs a checkpoint trained with stop_head=True")
+        return self._predict_chunk(batch, return_stop_prob=True, **kwargs)
+
+    @torch.no_grad()
+    def predict_stop_prob(self, batch: dict[str, Tensor]) -> Tensor:
+        """Stop head ``P(stop)`` ``[B]`` alone: the prefix pass only, no denoising (offline evaluation)."""
+        if not self.config.stop_head:
+            raise RuntimeError("predict_stop_prob needs a checkpoint trained with stop_head=True")
+        self.eval()
+        images, img_masks = self._preprocess_images(batch)
+        states, state_masks = self._prepare_memory_states(batch)
+        tactile_latent, tactile_time_id = self._encode_tactile(batch, inference=False)
+        tokens, masks = batch[f"{OBS_LANGUAGE_TOKENS}"], batch[f"{OBS_LANGUAGE_ATTENTION_MASK}"]
+        return self.model.sample_actions(
+            images, img_masks, tokens, masks, states=states, state_masks=state_masks,
+            tactile_latent=tactile_latent, tactile_time_id=tactile_time_id, return_stop_prob="only",
+        )
+
+    def _predict_chunk(
+        self, batch: dict[str, Tensor], *, return_stop_prob: bool, **kwargs: Unpack[RTCActionSelectKwargs]
+    ) -> Tensor | tuple[Tensor, Tensor]:
         self.eval()
 
         # Direct chunk callers provide single observations. ``select_action``
@@ -1666,6 +1754,9 @@ class PI05Policy(PreTrainedPolicy):
         tokens, masks = batch[f"{OBS_LANGUAGE_TOKENS}"], batch[f"{OBS_LANGUAGE_ATTENTION_MASK}"]
 
         # Sample actions using the model (pass through RTC kwargs, no separate state needed for PI05)
+        stop_prob = None
+        if return_stop_prob:
+            kwargs["return_stop_prob"] = True
         actions = self.model.sample_actions(
             images,
             img_masks,
@@ -1677,6 +1768,8 @@ class PI05Policy(PreTrainedPolicy):
             tactile_time_id=tactile_time_id,
             **kwargs,
         )
+        if return_stop_prob:
+            actions, stop_prob = actions
 
         # Unpad actions to actual action dimension
         if self.config.output_features is None:
@@ -1684,6 +1777,8 @@ class PI05Policy(PreTrainedPolicy):
         original_action_dim = self.config.output_features[ACTION].shape[0]
         actions = actions[:, :, :original_action_dim]
 
+        if return_stop_prob:
+            return actions, stop_prob
         return actions
 
     def forward(self, batch: dict[str, Tensor], reduction: str = "mean") -> tuple[Tensor, dict]:
@@ -1712,6 +1807,9 @@ class PI05Policy(PreTrainedPolicy):
             actions.device,
         )
 
+        stop_head = bool(getattr(self.config, "stop_head", False))
+        stop_labels = self._stop_labels(batch, actions.shape[0], actions.device) if stop_head else None
+
         # Compute loss (no separate state needed for PI05)
         losses = self.model.forward(
             images,
@@ -1726,7 +1824,10 @@ class PI05Policy(PreTrainedPolicy):
             state_masks=state_masks,
             tactile_latent=tactile_latent,
             tactile_time_id=tactile_time_id,
+            return_stop_logits=stop_head,
         )
+        if stop_head:
+            losses, stop_logits = losses
 
         # Truncate losses to actual action dimensions
         if self.config.output_features is None:
@@ -1741,14 +1842,59 @@ class PI05Policy(PreTrainedPolicy):
             loss_per_dim = (losses * postfix_mask).sum(dim=(0, 1)) / postfix_mask.sum(dim=(0, 1)).clamp(min=1)
         loss_dict = {"loss_per_dim": loss_per_dim.detach().cpu().numpy().tolist()}
 
+        stop_per_sample = stop_weights = None
+        if stop_head:
+            stop_per_sample, stop_weights = self._stop_loss(stop_logits, stop_labels)
+            self._log_stop(loss_dict, stop_logits, stop_labels, stop_per_sample, stop_weights)
+
         if reduction == "none":
             per_sample_loss = _reduce_training_rtc_loss(losses, prefix_mask, reduction="none")
+            if stop_head:
+                loss_dict["flow_loss"] = per_sample_loss.mean().item()
+                per_sample_loss = per_sample_loss + self.config.stop_loss_weight * stop_per_sample
             loss_dict["loss"] = per_sample_loss.mean().item()
             return per_sample_loss, loss_dict
 
         loss = _reduce_training_rtc_loss(losses, prefix_mask, reduction="mean")
+        if stop_head:
+            loss_dict["flow_loss"] = loss.item()
+            loss = loss + self.config.stop_loss_weight * stop_per_sample.sum() / stop_weights.sum().clamp(min=1e-12)
         loss_dict["loss"] = loss.item()
         return loss, loss_dict
+
+    def _stop_labels(self, batch: dict[str, Tensor], batch_size: int, device) -> Tensor:
+        """``[B]`` int64 stop labels (0 continue, 1 stop, -1 ignored) from ``config.stop_label_key``."""
+        key = self.config.stop_label_key
+        if key not in batch:
+            raise ValueError(f"stop_head=True requires '{key}' in the training batch (per-frame 0/1 labels)")
+        labels = torch.as_tensor(batch[key]).to(device=device).reshape(-1)
+        if labels.is_floating_point():
+            if not bool((labels == labels.round()).all()):
+                raise ValueError(f"'{key}' must hold integer labels")
+        labels = labels.long()
+        if labels.shape[0] != batch_size:
+            raise ValueError(f"'{key}' has {labels.shape[0]} labels for a batch of {batch_size}")
+        if not bool(((labels == -1) | (labels == 0) | (labels == 1)).all()):
+            raise ValueError(f"'{key}' must contain only 0 (continue), 1 (stop) or -1 (ignored)")
+        return labels
+
+    def _stop_loss(self, logits: Tensor, labels: Tensor) -> tuple[Tensor, Tensor]:
+        """Per-sample weighted cross entropy ``[B]`` (0 where ignored) and the per-sample class weights."""
+        class_weight = torch.tensor([1.0, float(self.config.stop_pos_weight)], device=logits.device)
+        per_sample = F.cross_entropy(logits, labels, weight=class_weight, ignore_index=-1, reduction="none")
+        weights = torch.where(labels >= 0, class_weight[labels.clamp(min=0)], torch.zeros_like(class_weight[0]))
+        return per_sample, weights
+
+    @staticmethod
+    def _log_stop(loss_dict: dict, logits: Tensor, labels: Tensor, per_sample: Tensor, weights: Tensor) -> None:
+        with torch.no_grad():
+            valid = labels >= 0
+            loss_dict["stop_loss"] = (per_sample.sum() / weights.sum().clamp(min=1e-12)).item()
+            prob = torch.softmax(logits, dim=-1)[:, 1]
+            loss_dict["stop_prob_mean"] = prob.mean().item()
+            if bool(valid.any()):
+                loss_dict["stop_acc"] = ((prob[valid] >= 0.5).long() == labels[valid]).float().mean().item()
+                loss_dict["stop_label_mean"] = labels[valid].float().mean().item()
 
     def _get_default_peft_targets(self) -> dict[str, Any]:
         """Return default PEFT target modules for PI0.5 fine-tuning."""
@@ -1756,6 +1902,14 @@ class PI05Policy(PreTrainedPolicy):
         # MEM-gated `proprio_history_proj` (handled separately below via `modules_to_save`).
         common_projections = "action_in_proj|action_out_proj|time_mlp_in|time_mlp_out"
         target_modules = rf"(.*\.gemma_expert\..*\.self_attn\.(q|v)_proj|model\.({common_projections}))"
+        if getattr(self.config, "stop_head", False):
+            # The stop head reads the VLM's own prefix output, so adapters on the expert alone would
+            # leave only the tactile readout to learn it: also adapt the VLM language model's
+            # attention (doc/pi05_stop_head.md 2.2). The vision tower stays without adapters.
+            target_modules = (
+                rf"(.*\.language_model\..*\.self_attn\.(q|k|v|o)_proj"
+                rf"|.*\.gemma_expert\..*\.self_attn\.(q|v)_proj|model\.({common_projections}))"
+            )
         # MEM's proprioceptive projection does not exist in `lerobot/pi05_base`, so a
         # LoRA adapter cannot start from pretrained weights for it. Train and save it
         # in full, otherwise it stays frozen at its random init and is absent from

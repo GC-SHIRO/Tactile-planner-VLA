@@ -13,10 +13,30 @@ JOINT_NAMES = [f"left_joint{i}.pos" for i in range(1, 7)] + ["left_gripper.pos"]
 STATE_DIM = len(JOINT_NAMES)
 TACTILE_KEY = "observation.tactile.gelsight"
 TACTILE_CONTRACT = ROOT / "configs/xtrainer/tactile.json"
+# Stop head (doc/pi05_stop_head.md): per-frame labels and the two lm_head tokens it scores.
+STOP_LABEL_KEY = "phase_index"
+STOP_WORDS = ("continue", "stop")
+STOP_TOKEN_IDS = [6551, 7282]  # PaliGemma tokenizer ids of STOP_WORDS (single tokens, no leading space)
 
 
-def validate_dataset(info, stats, tactile=False):
+def _scalar(value):
+    return value[0] if isinstance(value, list) and len(value) == 1 else value
+
+
+def validate_dataset(info, stats, tactile=False, stop_head=False):
     features = info["features"]
+    if stop_head:
+        feature = features.get(STOP_LABEL_KEY)
+        if feature is None:
+            raise ValueError(f"--stop-head needs a dataset with per-frame {STOP_LABEL_KEY} labels "
+                             "(tools/planner/phase_labels_to_lerobot.py, v3 two-state labels)")
+        if feature.get("dtype") != "int64" or list(feature.get("shape", [])) != [1]:
+            raise ValueError(f"{STOP_LABEL_KEY} must be int64 with shape [1]")
+        label_stats = stats.get(STOP_LABEL_KEY, {})
+        low, high = (_scalar(label_stats.get(k)) for k in ("min", "max"))
+        if low != 0 or high != 1:
+            raise ValueError(f"{STOP_LABEL_KEY} must take the values 0 (continue) and 1 (stop); stats give "
+                             f"min {low}, max {high}. Unlabelled frames (-1) are ignored by the loss.")
     cameras = {key for key, value in features.items()
                if key.startswith("observation.images.") or value.get("dtype") in {"image", "video"}}
     if cameras != CAMERA_KEYS:
@@ -95,6 +115,43 @@ def tactile_policy_overrides(contract_path=TACTILE_CONTRACT, root=ROOT):
     }
 
 
+def parse_episode_list(text):
+    """'3,17,40-42' -> [3, 17, 40, 41, 42] (sorted, unique, non-negative)."""
+    episodes = set()
+    for part in str(text).split(","):
+        part = part.strip()
+        if not part:
+            continue
+        low, _, high = part.partition("-")
+        low, high = int(low), int(high) if high else int(low)
+        if low < 0 or high < low:
+            raise ValueError(f"Bad episode range {part!r}")
+        episodes.update(range(low, high + 1))
+    if not episodes:
+        raise ValueError("Empty episode list")
+    return sorted(episodes)
+
+
+def check_stop_tokens(tokenizer_path):
+    """The two stop words must still be single tokens with the ids baked into the config."""
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(str(tokenizer_path))
+    ids = [tokenizer(word, add_special_tokens=False)["input_ids"] for word in STOP_WORDS]
+    if ids != [[i] for i in STOP_TOKEN_IDS]:
+        raise ValueError(f"{tokenizer_path}: {STOP_WORDS} tokenize to {ids}, expected {STOP_TOKEN_IDS}")
+
+
+def stop_head_overrides(loss_weight, pos_weight, lora_r):
+    """Policy fields and the LoRA run of the stop head; the policy widens its default LoRA targets to the
+    VLM language model when stop_head is on (PI05Policy._get_default_peft_targets)."""
+    return {
+        "policy": {"stop_head": True, "stop_token_ids": STOP_TOKEN_IDS, "stop_loss_weight": loss_weight,
+                   "stop_pos_weight": pos_weight},
+        "peft": {"method_type": "LORA", "r": lora_r, "lora_alpha": lora_r},
+    }
+
+
 def validate_resume(checkpoint):
     saved = json.loads(checkpoint.read_text(encoding="utf-8"))
     policy = saved["policy"]
@@ -123,14 +180,17 @@ def build_command(args):
         raise ValueError("Expected LeRobot v3.0 data; convert raw recordings with convert_raw_to_lerobot.py")
     stats = json.loads((root / "meta/stats.json").read_text(encoding="utf-8"))
     tactile = getattr(args, "tactile", False)
-    resumed_tactile = False
+    stop_head = getattr(args, "stop_head", False)
+    resumed_tactile = resumed_stop = False
     if args.resume:
         checkpoint = Path(args.resume).resolve()
         if checkpoint.is_dir():
             checkpoint /= "train_config.json"
         if checkpoint.is_file():
-            resumed_tactile = bool(json.loads(checkpoint.read_text(encoding="utf-8"))["policy"].get("use_tactile"))
-    validate_dataset(info, stats, tactile=tactile or resumed_tactile)
+            saved_policy = json.loads(checkpoint.read_text(encoding="utf-8"))["policy"]
+            resumed_tactile = bool(saved_policy.get("use_tactile"))
+            resumed_stop = bool(saved_policy.get("stop_head"))
+    validate_dataset(info, stats, tactile=tactile or resumed_tactile, stop_head=stop_head or resumed_stop)
     if args.resume:
         checkpoint = Path(args.resume).resolve()
         if checkpoint.is_dir():
@@ -138,8 +198,8 @@ def build_command(args):
         if not checkpoint.is_file():
             raise FileNotFoundError(checkpoint)
         validate_resume(checkpoint)
-        if tactile:
-            raise ValueError("--tactile does not apply to --resume: the checkpoint config already decides it")
+        if tactile or stop_head:
+            raise ValueError("--tactile / --stop-head do not apply to --resume: the checkpoint config already decides them")
         command = [sys.executable, "-m", "lerobot.scripts.lerobot_train",
                    f"--config_path={checkpoint}", "--resume=true"]
     else:
@@ -160,7 +220,24 @@ def build_command(args):
 
             contract = getattr(args, "tactile_contract", TACTILE_CONTRACT)
             command += _flatten_to_cli_args({"policy": tactile_policy_overrides(contract)})
+        if stop_head:
+            from lerobot.configs.parser import _flatten_to_cli_args
+
+            if policy_path and (Path(policy_path).expanduser() / "tokenizer").is_dir():
+                check_stop_tokens(Path(policy_path).expanduser().resolve() / "tokenizer")
+            command += _flatten_to_cli_args(stop_head_overrides(
+                getattr(args, "stop_loss_weight", 0.5), getattr(args, "stop_pos_weight", 1.0),
+                getattr(args, "lora_r", 64)))
     command += [f"--dataset.root={root}", f"--dataset.repo_id={args.repo_id}"]
+    holdout = getattr(args, "holdout_episodes", None)
+    if holdout:
+        if args.resume:
+            raise ValueError("--holdout-episodes does not apply to --resume: the checkpoint config already decides it")
+        episodes = parse_episode_list(holdout)
+        total = info.get("total_episodes")
+        if isinstance(total, int) and any(e >= total for e in episodes):
+            raise ValueError(f"--holdout-episodes must be below total_episodes={total}")
+        command.append(f"--dataset.exclude_episodes={json.dumps(episodes)}")
     for attr, flag in (("steps", "steps"), ("batch_size", "batch_size"),
                        ("device", "policy.device"), ("output_dir", "output_dir")):
         value = getattr(args, attr)
@@ -182,6 +259,15 @@ def main():
     parser.add_argument("--tactile", action="store_true",
                         help="Train with GelSight tokens; settings come from --tactile-contract")
     parser.add_argument("--tactile-contract", default=str(TACTILE_CONTRACT))
+    parser.add_argument("--stop-head", action="store_true",
+                        help=f"Train the lm_head continue/stop head on {STOP_LABEL_KEY} with LoRA on the VLM "
+                             "(doc/pi05_stop_head.md)")
+    parser.add_argument("--stop-loss-weight", type=float, default=0.5, help="lambda: flow loss + lambda * CE")
+    parser.add_argument("--stop-pos-weight", type=float, default=1.0, help="Class weight of stop frames in the CE")
+    parser.add_argument("--lora-r", type=int, default=64, help="LoRA rank (and alpha) with --stop-head")
+    parser.add_argument("--holdout-episodes",
+                        help="Episodes kept out of training for offline evaluation, e.g. '3,17,40-42' "
+                             "(--dataset.exclude_episodes; scripts/xtrainer/eval_stop_head.py reads them back)")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     if args.resume and args.policy_path:

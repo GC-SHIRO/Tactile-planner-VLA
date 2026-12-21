@@ -5,6 +5,10 @@ for a checkpoint trained with touch (``use_tactile``), ``tactile`` = {``gelsight
 [tactile_window, 63, 3]} in stored units (``[dx_mm, dy_mm, Z']``, oldest frame first, the earliest
 frame repeated at the start of an episode). The frozen LingBot-Touch encoder runs here, inside
 ``predict_action_chunk``. ``metadata()["tactile"]`` tells the client the window it must send.
+
+A checkpoint trained with the stop head (``stop_head``, doc/pi05_stop_head.md) adds ``stop_prob``
+(float, P(task done)) to every response, and metadata declares ``stop_head``, ``stop_token_ids`` and
+``train_tasks``: the stop head is only meaningful for the exact task text it was trained with.
 """
 from pathlib import Path
 import logging
@@ -23,7 +27,7 @@ class PI05XTrainerPolicy:
     """Load a fine-tuned left-arm checkpoint and its saved normalization pipeline."""
 
     def __init__(self, checkpoint, device="cuda", actions_per_chunk=50, rtc=None, base_model=None,
-                 tactile_bundle=None):
+                 tactile_bundle=None, train_tasks=None):
         import torch
         from lerobot.policies import PI05Config, make_pre_post_processors
         from lerobot.policies.pi05.modeling_pi05 import PI05Policy
@@ -81,10 +85,35 @@ class PI05XTrainerPolicy:
             preprocessor_overrides={"device_processor": {"device": device}},
         )
         self.actions_per_chunk = actions_per_chunk
+        self.stop_head = bool(getattr(config, "stop_head", False))
+        self.stop_token_ids = list(config.stop_token_ids) if self.stop_head else None
+        self.train_tasks = list(train_tasks) if train_tasks else self.load_train_tasks(path)
         self.tactile_window = int(config.tactile_window) if config.use_tactile else 0
         self.tactile_points = len(config.tactile_pos_xyz) if config.use_tactile else 0
         if config.use_tactile:
             self.policy.tactile_encoder  # load and sha256-check the bundle now, not on the first request
+
+    @staticmethod
+    def load_train_tasks(path):
+        """Task texts of the training dataset, from the checkpoint's train_config.json, or None.
+
+        Only found when the dataset recorded there also exists on this machine; serve_policy.py
+        --train-task gives them explicitly otherwise.
+        """
+        import json
+
+        config_path = Path(path) / "train_config.json"
+        try:
+            root = json.loads(config_path.read_text(encoding="utf-8"))["dataset"]["root"]
+            tasks_path = Path(root) / "meta" / "tasks.parquet"
+            if not tasks_path.is_file():
+                return None
+            import pandas as pd
+
+            tasks = pd.read_parquet(tasks_path)
+            return sorted(str(task) for task in tasks.index)
+        except (OSError, KeyError, TypeError, ValueError):
+            return None
 
     @staticmethod
     def resolve_base_model(path, base_model=None):
@@ -127,7 +156,10 @@ class PI05XTrainerPolicy:
         return {"model_type": "pi05", "schema_version": 1, "action_dim": ACTION_DIM,
                 "rtc_enabled": getattr(self, "rtc_enabled", False), "state_dim": ACTION_DIM,
                 "chunk_size": self.actions_per_chunk, "reset_pose": list(XTRAINER_LEFT_RESET_POSE),
-                "cameras": list(CAMERAS), "tactile": tactile}
+                "cameras": list(CAMERAS), "tactile": tactile,
+                "stop_head": getattr(self, "stop_head", False),
+                "stop_token_ids": getattr(self, "stop_token_ids", None),
+                "train_tasks": getattr(self, "train_tasks", None)}
 
     def reset(self):
         self.policy.reset()
@@ -222,8 +254,15 @@ class PI05XTrainerPolicy:
                     raise ValueError("Invalid RTC prefix or insufficient delay coverage")
                 previous = torch.from_numpy(previous).to(self.policy.config.device).unsqueeze(0)
             kwargs = dict(prev_chunk_left_over=previous, inference_delay=delay)
+        stop_prob = None
         with torch.no_grad():
-            actions = self.policy.predict_action_chunk(self.preprocessor(batch), **kwargs)
+            if getattr(self, "stop_head", False):
+                actions, stop_prob = self.policy.predict_action_chunk_with_stop(self.preprocessor(batch), **kwargs)
+                stop_prob = float(stop_prob.reshape(-1)[0].float().cpu())
+                if not np.isfinite(stop_prob) or not 0 <= stop_prob <= 1:
+                    raise ValueError(f"Model returned an invalid stop_prob {stop_prob!r}")
+            else:
+                actions = self.policy.predict_action_chunk(self.preprocessor(batch), **kwargs)
             model_actions = actions.detach().float().cpu().numpy().copy()
             actions = self.postprocessor(actions).detach().float().cpu().numpy()
         if actions.ndim != 3 or actions.shape[0] != 1 or actions.shape[2] != ACTION_DIM:
@@ -232,6 +271,8 @@ class PI05XTrainerPolicy:
         if actions.shape != (self.actions_per_chunk, ACTION_DIM) or not np.isfinite(actions).all():
             raise ValueError("Model returned an incomplete or non-finite action chunk")
         result = {"action": actions}
+        if stop_prob is not None:
+            result["stop_prob"] = stop_prob
         if getattr(self, "rtc_enabled", False):
             result["model_action"] = model_actions[0, :self.actions_per_chunk]
         return result

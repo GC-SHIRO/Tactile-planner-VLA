@@ -43,7 +43,7 @@ K 做成配置，默认 8。GelSight 的 RGB 帧留在传感器侧，按标记�
 - 控制频率 21 Hz，`chunk_size = 50`，`n_obs_steps = 1`。现有数据按约 42 Hz 录制，转换时隔一帧取一帧降到 21 Hz（见第 5 节），不是只改 `fps` 标签。
 - `use_visual_memory`、`use_proprioceptive_memory`、`use_relative_actions`、`empty_cameras`、RTC 训练（`rtc_training_max_delay = 0`）都保持关闭。推理侧的 guided RTC 按 `configs/xtrainer/deploy.yaml` 保持开启，只把它的动作前缀改成 7 维（见任务 6）。
 - Planner、`subtasks.yaml`、子任务文本、`run_real_planner.py` 的逻辑。这一版不支持 planner 闭环，见任务 6 的处理方式。
-- PaliGemma、动作专家、SigLIP 的结构。`train_pi05.yaml` 默认是全参微调；如果用 `--peft`，LoRA 目标模块不扩大到这些主干上。
+- PaliGemma、动作专家、SigLIP 的结构。`train_pi05.yaml` 默认是全参微调；如果用 `--peft`，LoRA 目标模块不扩大到这些主干上。例外是停止头（[pi05_stop_head.md](pi05_stop_head.md)）：`train_pi05.py --stop-head` 用 LoRA，并把 PaliGemma 语言模型的注意力层 q/k/v/o 加进目标模块，SigLIP 仍然不加。
 - LingBot-Touch 的权重和源码。只调用 `load_encoder`、`prepare_sensor_input`（需要几何变换时再加 `normalize_positions`）。编码器不注册成 `PI05Pytorch` 的子模块，避免它进入优化器和 `model.safetensors`。
 - 基座里右臂、右手相机的实现文件先留在仓库里（`realsense_camera.py`、`dobot_xtrainer.py`、`check_real_hardware.py`）。这一版的转换、训练校验、策略服务和 `run_real.py` 不打开它们。`dobot_xtrainer.py` 不用改：真机动作由 `environment.py` 自己切片后调用 `move_joints`，14 维的 `split_xtrainer_arm_action` 只在测试里用到。
 - `XTRAINER_RESET_POSE`（14 维）不改，另加左臂常量，见任务 6。

@@ -26,7 +26,7 @@
 ### 2.2 训练
 
 - 标签：每帧的 `phase_index`（0 = continue，1 = done），int64，shape `[1]`，算交叉熵前 squeeze。规则用 v3：done 从最后一次抓握里打滑起算，一直到结尾（见 `archive/phase_labels_v3_dataset_handoff.md`）。数据集用 `Cup_top_1216_phases_21hz_v3_tactile`。
-- 两个词：continue 和 stop 各对应一个 token id，具体选哪两个词在实现时用分词器确认，必须各自是单个 token。LoRA 下嵌入冻结，选常用词也不会改动它们的嵌入；优先选语义贴近的词，让预训练的 lm_head 一开始就有区分度。
+- 两个词：`continue` = 6551，`stop` = 7282（不带前导空格；prompt 以 `Action: ` 结尾，最后一个 token 是 `▁`，所以接不带空格的词）。各自是单个 token，`train_pi05.py` 在本地 tokenizer 存在时会再核对一次。LoRA 下嵌入冻结，选常用词也不会改动它们的嵌入；优先选语义贴近的词，让预训练的 lm_head 一开始就有区分度。
 - 损失：`L = L_flow + λ · CE(softmax([z_continue, z_stop]), phase_index)`。
   - 交叉熵设 `ignore_index=-1`（`--keep-unapproved` 生成的数据里有 -1）。
   - done 帧约占 10%，交叉熵加类别权重，或者按帧对 done 段过采样。
@@ -43,7 +43,7 @@
     --peft.target_modules='(.*\.language_model\..*\.self_attn\.(q|k|v|o)_proj|.*\.gemma_expert\..*\.self_attn\.(q|v)_proj|model\.(action_in_proj|action_out_proj|time_mlp_in|time_mlp_out))'
     ```
 
-    `modules_to_save` 仍取默认值，触觉读出层（`model.tactile_readout`）整块训练和保存。`train_pi05.py --stop-head` 应自动带上这组参数，`--dry-run` 能看到。
+    `modules_to_save` 仍取默认值，触觉读出层（`model.tactile_readout`）整块训练和保存。实现上，`stop_head=True` 时 `PI05Policy._get_default_peft_targets` 直接返回这组目标模块，`train_pi05.py --stop-head` 只需带上 `--peft.method_type=LORA --peft.r=64 --peft.lora_alpha=64`，`--dry-run` 能看到。
   - 这会推翻 README 6.1 节和 `tactile_integration.md` 第 2 节"LoRA 不扩大到主干"的约定，停止头开启时以本文为准，那两处要同步改。
   - LoRA 下词嵌入是冻结的，两个停止词的嵌入行不会被交叉熵改动。
   - 不用 `train_expert_only=true`：它冻结整个 VLM，LoRA 也加不到主干上。
@@ -81,6 +81,8 @@
 真机（B3）：两个检查点各跑若干次，记录是否按时停止、有没有提前停、停止时盖子是否拧紧。
 
 ## 4. 实施步骤
+
+第 1 到 5 步已实现（2026-12-21），单元测试见 `tests/xtrainer/test_stop_head.py`、`test_stop_runtime.py`、`test_eval_stop_head.py`。在 118 上用真实 `pi05_base`（CPU、float32）核对过：训练路径的 logits、只跑前缀的 `predict_stop_prob` 和 `predict_action_chunk_with_stop` 三者给出的 `stop_prob` 完全相同。未训练的基座在这个 prompt 下偏向 `stop`（约 0.6 到 0.8），所以停止头必须训练后才能用。
 
 1. 用分词器选定两个词并确认 token id；写进配置（`PI05Config` 加 `stop_head: bool`、`stop_token_ids`、`stop_loss_weight`、`stop_pos_weight`）。
 2. 模型：前缀隐状态取出（含梯度检查点路径）、`h_last` 下标换算、最终 norm、两类 logits；训练损失（含 `reduction="none"`、`ignore_index`）；推理时返回 `stop_prob`。加单元测试：形状、补齐位置取对、训练和推理两条路径的 `h_last` 一致、关闭停止头时输出和现在完全一样。

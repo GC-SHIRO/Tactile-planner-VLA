@@ -15,6 +15,38 @@ def validate_ema_config(joint_alpha, gripper_alpha, gripper_jump_threshold):
 # Left arm only (doc/tactile_integration.md section 1): joints 0-5, gripper 6.
 JOINT_INDICES = np.r_[0:6]
 GRIPPER_INDICES = np.array([6])
+# Normalized gripper opening per control step during the stop-head release (about 1 s at 21 Hz).
+STOP_GRIPPER_STEP = 0.05
+
+
+def validate_stop_config(stop_threshold, stop_hold_s, rtc_request_every):
+    if stop_threshold is not None and (not np.isfinite(stop_threshold) or not 0 < stop_threshold <= 1):
+        raise ValueError("stop_threshold must be finite and within (0, 1]")
+    if not np.isfinite(stop_hold_s) or stop_hold_s < 0:
+        raise ValueError("stop_hold_s must be finite and nonnegative")
+    if rtc_request_every is not None and (type(rtc_request_every) is not int or rtc_request_every <= 0):
+        raise ValueError("rtc_request_every must be a positive integer")
+
+
+class StopWindow:
+    """Stop-head trigger (doc/pi05_stop_head.md 2.3): ``stop_prob >= threshold`` held for ``hold_s``.
+
+    Time is the acquisition time of the observation each prediction used, not the arrival time of the
+    response. Any prediction below the threshold resets the timer; ``hold_s = 0`` stops on the first one.
+    """
+
+    def __init__(self, threshold, hold_s):
+        self.threshold, self.hold_s = float(threshold), float(hold_s)
+        self.since = None
+
+    def update(self, stop_prob, observed_at):
+        if stop_prob < self.threshold:
+            self.since = None
+            return False, 0.0
+        if self.since is None:
+            self.since = observed_at
+        held = observed_at - self.since
+        return held >= self.hold_s, held
 
 
 async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_limit_fn,
@@ -22,14 +54,33 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
                          timeout, max_delta, log, clock, sleep, ema_enabled=True,
                          joint_ema_alpha=0.25, gripper_ema_alpha=0.5,
                          gripper_ema_jump_threshold=0.4,
-                         joint_indices=JOINT_INDICES, gripper_indices=GRIPPER_INDICES):
+                         joint_indices=JOINT_INDICES, gripper_indices=GRIPPER_INDICES,
+                         stop_threshold=None, stop_hold_s=0.0, rtc_request_every=None,
+                         stop_gripper_step=STOP_GRIPPER_STEP):
+    """Run the control loop; returns ``{"steps", "stopped", "stop_prob"}``.
+
+    With a stop-head server (metadata ``stop_head``) every response's ``stop_prob`` is logged; with
+    ``stop_threshold`` set the :class:`StopWindow` rule ends the run by opening the gripper smoothly to 1
+    while the arm holds. ``rtc_request_every`` K also sends the next RTC request once K actions of the
+    current chunk have run (whichever comes first with the remaining-actions rule).
+    """
     validate_ema_config(joint_ema_alpha, gripper_ema_alpha, gripper_ema_jump_threshold)
+    validate_stop_config(stop_threshold, stop_hold_s, rtc_request_every)
+    if not np.isfinite(stop_gripper_step) or not 0 < stop_gripper_step <= 1:
+        raise ValueError("stop_gripper_step must be within (0, 1]")
     joint_indices, gripper_indices = np.asarray(joint_indices), np.asarray(gripper_indices)
     metadata = (getattr(policy, "metadata", None) or {}).get("policy", {})
     rtc = bool(metadata.get("rtc_enabled"))
+    stop_head = bool(metadata.get("stop_head"))
+    if stop_threshold is not None and not stop_head:
+        raise ValueError("stop_threshold needs a server whose checkpoint has the stop head (metadata stop_head)")
+    window = StopWindow(stop_threshold, stop_hold_s) if stop_threshold is not None else None
     horizon = int(metadata["chunk_size"]) if rtc else action_horizon
     logger = logging.getLogger(__name__)
     logger.info("Execution mode=%s prediction_steps=%d control_hz=%.2f", "guided RTC" if rtc else "sequential", horizon, control_hz)
+    if stop_head:
+        logger.info("Stop head: threshold=%s hold_s=%.2f rtc_request_every=%s", stop_threshold, stop_hold_s,
+                    rtc_request_every)
     logger.info("EMA enabled=%s joint_alpha=%.3f gripper_alpha=%.3f gripper_jump_threshold=%.3f binary_gripper=%s",
                 ema_enabled, joint_ema_alpha, gripper_ema_alpha, gripper_ema_jump_threshold,
                 gripper_fn is not None)
@@ -39,6 +90,51 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
     delay = 1
     step = 0
     previous_send_started = None
+    stop_state = {"last_observed_at": None, "stop_prob": None, "stopped": False}
+
+    def observe():
+        observed_at = clock()
+        return environment.get_observation(), observed_at
+
+    def check_stop(response, observed_at):
+        """Log the response's stop_prob and apply the time-window rule; True when the run must stop."""
+        if not stop_head:
+            return False
+        stop_prob = response.get("stop_prob")
+        if isinstance(stop_prob, bool) or not isinstance(stop_prob, (int, float, np.floating)) \
+                or not np.isfinite(stop_prob) or not 0 <= stop_prob <= 1:
+            raise ValueError(f"Stop-head server returned an invalid stop_prob {stop_prob!r}")
+        stop_prob = float(stop_prob)
+        previous = stop_state["last_observed_at"]
+        interval = None if previous is None else observed_at - previous
+        stop_state.update(last_observed_at=observed_at, stop_prob=stop_prob)
+        triggered, held = window.update(stop_prob, observed_at) if window is not None else (False, 0.0)
+        logger.info("Stop head: stop_prob=%.3f held_s=%.2f request_interval_s=%s", stop_prob, held,
+                    None if interval is None else round(interval, 3))
+        if log is not None:
+            log.write("stop_check", control_timestep=step, stop_prob=stop_prob, observation_monotonic=observed_at,
+                      held_s=held, request_interval_s=interval, triggered=triggered)
+        return triggered
+
+    async def release_and_stop():
+        """Mechanical stop: open the gripper smoothly to 1 while the joints hold their last target."""
+        nonlocal last_sent
+        target = np.array(last_sent if last_sent is not None else initial_state, dtype=np.float64, copy=True)
+        logger.warning("Stop head triggered at step %d (stop_prob=%.3f): opening the gripper and ending the run",
+                       step, stop_state["stop_prob"])
+        if log is not None:
+            log.write("stop_triggered", control_timestep=step, stop_prob=stop_state["stop_prob"],
+                      held_target=target.tolist())
+        for _ in range(int(np.ceil(1 / stop_gripper_step)) + 1):
+            target[gripper_indices] = np.minimum(1.0, target[gripper_indices] + stop_gripper_step)
+            action = rate_limit_fn(target.copy(), last_sent, max_delta)
+            last_sent = np.asarray(environment.apply_action(action, pace=False), dtype=np.float64)
+            if log is not None:
+                log.write("stop_release", applied_action=last_sent.tolist())
+            await sleep(period)
+            if np.all(target[gripper_indices] >= 1.0):
+                break
+        stop_state["stopped"] = True
 
     async def request(observation, prefix=None):
         payload = payload_fn(observation)
@@ -58,9 +154,13 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
 
     try:
         started = clock()
-        observation = environment.get_observation()
+        observation, observed_at = observe()
         initial_state = np.asarray(observation[state_key], dtype=np.float64).copy()
-        actions, model = unpack(await request(observation))
+        response = await request(observation)
+        actions, model = unpack(response)
+        if check_stop(response, observed_at):
+            await release_and_stop()
+            return {"steps": step, "stopped": True, "stop_prob": stop_state["stop_prob"]}
         delay = max(1, int(np.ceil((clock() - started) / period)) + 2)
         index = 0
         deadline = clock()
@@ -69,6 +169,9 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
                 response = pending.result()
                 pending = None
                 incoming, incoming_model = unpack(response)
+                if check_stop(response, request_observed_at):
+                    await release_and_stop()
+                    break
                 consumed = step - request_step
                 elapsed = max(consumed, int(np.ceil((clock() - request_started) / period)))
                 delay = max(1, elapsed + 2)
@@ -90,17 +193,22 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
             if remaining == 0:
                 if rtc:
                     raise RuntimeError("RTC queue exhausted; stopping")
-                observation = environment.get_observation()
+                observation, observed_at = observe()
                 last_sent = np.asarray(environment.apply_action(observation[state_key], pace=False))
-                actions, model = unpack(await request(observation))
+                response = await request(observation)
+                actions, model = unpack(response)
+                if check_stop(response, observed_at):
+                    await release_and_stop()
+                    break
                 index = 0
                 deadline = clock()
                 remaining = len(actions)
-            if rtc and pending is None and remaining <= max(15, delay + 5):
+            early = rtc_request_every is not None and index >= rtc_request_every
+            if rtc and pending is None and (remaining <= max(15, delay + 5) or early):
                 if remaining <= delay:
                     raise RuntimeError("RTC prefix cannot cover observed latency")
                 request_started = clock()
-                observation = environment.get_observation()
+                observation, request_observed_at = observe()
                 observation_ms = (clock() - request_started) * 1000
                 logger.info("RTC observation acquisition %.1f ms", observation_ms)
                 request_step = step
@@ -144,6 +252,7 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
             step += 1
             deadline = max(deadline + period, clock())
             await sleep(max(0, deadline - clock()))
+        return {"steps": step, "stopped": stop_state["stopped"], "stop_prob": stop_state["stop_prob"]}
     finally:
         if pending is not None:
             pending.cancel()

@@ -45,6 +45,9 @@ TACTILE_MODALITY_MEASUREMENTS = (("visuotactile", "z"), ("magnetic", "xyz"))
 _SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 # Tolerance for the rotation checks (orthonormality, det, Z row/column); tactile.py uses the same.
 ROTATION_ATOL = 1e-6
+# Batch key of the per-frame stop label read by the stop head (0 = continue, 1 = stop/done,
+# -1 = unlabelled, ignored). Carried through the processor as complementary data.
+STOP_LABEL_KEY = "phase_index"
 
 
 def _is_finite_number(value) -> bool:
@@ -141,6 +144,20 @@ class PI05Config(PreTrainedConfig):
     # that produced tactile_pos_xyz (tactile.json geometry.calibration.rotation). It only rotates
     # the XY plane, so Z (contact, clipped to [0, 1] by LingBot-Touch) stays the third channel.
     tactile_signal_rotation: list[list[float]] | None = None
+
+    # Stop head (doc/pi05_stop_head.md). PaliGemma's lm_head (tied to the input embeddings, so no
+    # new parameters) scores two fixed tokens at the last valid language token of the prefix:
+    # softmax([z_continue, z_stop])[1] is the probability that the task is done. Trained with
+    # cross entropy on `stop_label_key` (0/1, -1 ignored), added to the flow loss with weight
+    # `stop_loss_weight`; `stop_pos_weight` weighs the stop class. Off by default: nothing changes.
+    stop_head: bool = False
+    # [continue_id, stop_id] in the PaliGemma tokenizer; each must be a single token. The prompt
+    # ends with "Action: " whose last token is "▁", so words without a leading space fit:
+    # "continue" = 6551, "stop" = 7282 (scripts/xtrainer/train_pi05.py --stop-head sets them).
+    stop_token_ids: list[int] | None = None
+    stop_loss_weight: float = 0.5
+    stop_pos_weight: float = 1.0
+    stop_label_key: str = STOP_LABEL_KEY
 
     # Shorter state and action vectors will be padded to these dimensions
     max_state_dim: int = 32
@@ -246,6 +263,29 @@ class PI05Config(PreTrainedConfig):
                 setattr(self, name, _to_builtin(getattr(self, name)))
         if self.use_tactile:
             self._validate_tactile()
+        if isinstance(self.stop_token_ids, tuple):
+            self.stop_token_ids = list(self.stop_token_ids)
+        if self.stop_head:
+            self._validate_stop_head()
+
+    def _validate_stop_head(self) -> None:
+        ids = self.stop_token_ids
+        if (
+            not isinstance(ids, list)
+            or len(ids) != 2
+            or not all(isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in ids)
+            or ids[0] == ids[1]
+        ):
+            raise ValueError(f"stop_head=True requires stop_token_ids = [continue_id, stop_id], two distinct "
+                             f"non-negative token ids, got {ids!r}")
+        if not _is_finite_number(self.stop_loss_weight) or self.stop_loss_weight < 0:
+            raise ValueError(f"stop_loss_weight must be a finite number >= 0, got {self.stop_loss_weight!r}")
+        if not _is_finite_number(self.stop_pos_weight) or self.stop_pos_weight <= 0:
+            raise ValueError(f"stop_pos_weight must be a finite number > 0, got {self.stop_pos_weight!r}")
+        if not isinstance(self.stop_label_key, str) or not self.stop_label_key:
+            raise ValueError("stop_label_key must be a non-empty string")
+        if self.train_expert_only:
+            raise ValueError("stop_head=True cannot be trained with train_expert_only=True (the VLM is frozen)")
 
     def _validate_tactile(self) -> None:
         """Check the tactile fields. Called only when `use_tactile` is True."""

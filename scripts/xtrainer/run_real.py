@@ -5,6 +5,10 @@ The server metadata decides whether GelSight is used: a checkpoint trained with 
 its window and this client then opens the Mini, takes the reference frame after the startup reset
 pose (gripper open, nothing touching the gel), and sends the [window, 63, 3] tactile window with
 every request (doc/tactile_integration.md, task 6).
+
+A server whose checkpoint has the stop head (metadata ``stop_head``, doc/pi05_stop_head.md) returns
+``stop_prob`` with each chunk; it is logged, and with ``--stop-threshold`` the run ends once it stays at
+or above the threshold for ``--stop-hold-s`` seconds: the gripper opens smoothly and the arm holds.
 """
 
 # ruff: noqa: E402
@@ -268,13 +272,16 @@ async def run_control_loop(
     joint_ema_alpha: float = 0.25,
     gripper_ema_alpha: float = 0.5,
     gripper_ema_jump_threshold: float = 0.4,
+    stop_threshold: float | None = None,
+    stop_hold_s: float = 0.0,
+    rtc_request_every: int | None = None,
     control_log: ControlActionLog | None = None,
     monotonic_fn: Any = time.monotonic,
     sleep_fn: Any = asyncio.sleep,
-) -> None:
-    """Execute policy chunks with EMA and optional server-advertised guided RTC."""
+) -> dict[str, Any]:
+    """Execute policy chunks with EMA, optional server-advertised guided RTC and the stop head."""
     from deploy.xtrainer.rtc_runner import execute_chunks
-    await execute_chunks(policy, environment, payload_fn=_policy_payload,
+    return await execute_chunks(policy, environment, payload_fn=_policy_payload,
                          extract_fn=_extract_action_chunk, rate_limit_fn=_rate_limit_action,
                          gripper_fn=_apply_binary_gripper_close if bin_gripper else None,
                          state_key=STATE_KEY, action_horizon=action_horizon,
@@ -283,7 +290,9 @@ async def run_control_loop(
                          log=control_log, clock=monotonic_fn, sleep=sleep_fn,
                          ema_enabled=ema_enabled, joint_ema_alpha=joint_ema_alpha,
                          gripper_ema_alpha=gripper_ema_alpha,
-                         gripper_ema_jump_threshold=gripper_ema_jump_threshold)
+                         gripper_ema_jump_threshold=gripper_ema_jump_threshold,
+                         stop_threshold=stop_threshold, stop_hold_s=stop_hold_s,
+                         rtc_request_every=rtc_request_every)
 
 
 def _apply_binary_gripper_close(action: np.ndarray, previous_action: np.ndarray) -> np.ndarray:
@@ -325,6 +334,28 @@ def _validate_server_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
             )
     tactile_window(policy_metadata)  # validates the tactile contract
     return policy_metadata
+
+
+def check_stop_head(policy_metadata: dict[str, Any], args: argparse.Namespace) -> None:
+    """Stop-head flags need a stop-head server, and its stop_prob is only valid for the training task."""
+    stop_head = bool(policy_metadata.get("stop_head"))
+    if not stop_head:
+        if args.stop_threshold is not None:
+            raise RuntimeError("--stop-threshold given, but the server's checkpoint has no stop head")
+        return
+    tasks = policy_metadata.get("train_tasks")
+    if tasks:
+        if args.task not in tasks:
+            message = (f"--task {args.task!r} is not a training task of this checkpoint {tasks!r}; the stop head "
+                       "reads the prompt, so the text must match exactly")
+            if args.stop_threshold is not None:
+                raise RuntimeError(message)
+            _LOGGER.warning(message)
+    else:
+        _LOGGER.warning("The server does not publish its training tasks (serve_policy.py --train-task); make sure "
+                        "--task %r matches the training task exactly", args.task)
+    if args.stop_threshold is None:
+        _LOGGER.warning("Stop-head server: stop_prob is logged only; pass --stop-threshold to stop on it")
 
 
 def tactile_window(policy_metadata: dict[str, Any]) -> int:
@@ -496,6 +527,16 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
         action="store_true",
         help="Explicitly allow enabling and moving the real robot",
     )
+    parser.add_argument("--stop-threshold", type=float, default=None,
+                        help="Stop head: end the run when stop_prob stays >= this value for --stop-hold-s "
+                             "(needs a stop-head server; default: log stop_prob only)")
+    parser.add_argument("--stop-hold-s", type=float, default=0.0,
+                        help="Seconds stop_prob must stay above --stop-threshold, by observation time "
+                             "(0: the first prediction above it stops)")
+    parser.add_argument("--rtc-request-every", type=int, default=None,
+                        help="Guided RTC: also request the next chunk after K executed actions of the current "
+                             "one (default: only when few actions remain). Shortens the stop-head reaction time; "
+                             "in sequential mode use a short --action-horizon instead")
     parser.add_argument("--no-ema", action="store_true", help="Disable joint and gripper EMA filtering")
     parser.add_argument("--joint-ema-alpha", type=float, default=0.25,
                         help="Joint EMA weight in (0, 1]; smaller values smooth more and add lag")
@@ -507,9 +548,10 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
 
 
 def _validate_args(args: argparse.Namespace) -> None:
-    from deploy.xtrainer.rtc_runner import validate_ema_config
+    from deploy.xtrainer.rtc_runner import validate_ema_config, validate_stop_config
 
     validate_ema_config(args.joint_ema_alpha, args.gripper_ema_alpha, args.gripper_ema_jump_threshold)
+    validate_stop_config(args.stop_threshold, args.stop_hold_s, args.rtc_request_every)
     positive_values = {
         "port": args.port,
         "action_horizon": args.action_horizon,
@@ -565,6 +607,7 @@ async def run(
         policy_metadata = _validate_server_metadata(metadata)
         reset_pose = _metadata_reset_pose(policy_metadata)
         window = tactile_window(policy_metadata)
+        check_stop_head(policy_metadata, args)
         active_environment = active_environment or build_environment(args, window)
         if window and getattr(active_environment, "tactile", None) is None:
             raise RuntimeError("The policy expects GelSight input but the environment has no GelSight sensor")
@@ -598,6 +641,9 @@ async def run(
             joint_ema_alpha=args.joint_ema_alpha,
             gripper_ema_alpha=args.gripper_ema_alpha,
             gripper_ema_jump_threshold=args.gripper_ema_jump_threshold,
+            stop_threshold=args.stop_threshold,
+            stop_hold_s=args.stop_hold_s,
+            rtc_request_every=args.rtc_request_every,
             control_log=control_log,
         )
     finally:

@@ -176,6 +176,8 @@ _COMPLEMENTARY_KEYS = (
     "episode_index",
     "frame_index",
     "timestamp",
+    # Per-frame phase label (0/1, -1 unlabelled): the Pi05 stop head's training target.
+    "phase_index",
     "language_persistent",
     "language_events",
     MESSAGES_RENDERED,

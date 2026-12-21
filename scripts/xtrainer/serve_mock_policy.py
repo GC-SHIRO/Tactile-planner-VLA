@@ -32,13 +32,20 @@ class HoldCurrentMockPolicy:
     With ``tactile_window`` > 0 it advertises and checks the GelSight window like a touch checkpoint.
     """
 
-    def __init__(self, *, chunk_size: int = 32, tactile_window: int = 0) -> None:
+    def __init__(self, *, chunk_size: int = 32, tactile_window: int = 0, stop_after: int | None = None,
+                 train_task: str | None = None) -> None:
         if chunk_size <= 0:
             raise ValueError("chunk_size must be positive")
         if tactile_window < 0:
             raise ValueError("tactile_window must be non-negative")
+        if stop_after is not None and stop_after < 0:
+            raise ValueError("stop_after must be non-negative")
         self.chunk_size = chunk_size
         self.tactile_window = tactile_window
+        # Stop-head simulation: stop_prob 0.0 for the first `stop_after` requests after reset, then 1.0.
+        self.stop_after = stop_after
+        self.train_task = train_task
+        self.requests = 0
         self.last_tactile: np.ndarray | None = None
 
     def metadata(self) -> dict[str, Any]:
@@ -53,6 +60,9 @@ class HoldCurrentMockPolicy:
             "cameras": list(CAMERA_NAMES),
             "tactile": tactile,
             "mock_policy": True,
+            "stop_head": self.stop_after is not None,
+            "stop_token_ids": [6551, 7282] if self.stop_after is not None else None,
+            "train_tasks": [self.train_task] if self.train_task else None,
         }
         if self.tactile_window:
             # run_real takes the GelSight reference at the reset pose (gripper open), so a touch mock
@@ -61,7 +71,7 @@ class HoldCurrentMockPolicy:
         return metadata
 
     def reset(self) -> None:
-        return None
+        self.requests = 0
 
     def infer(self, payload: dict[str, Any]) -> dict[str, np.ndarray]:
         state = np.asarray(payload.get("state"), dtype=np.float32)
@@ -100,7 +110,11 @@ class HoldCurrentMockPolicy:
             raise ValueError("this mock policy has no touch; do not send tactile")
 
         actions = np.repeat(state[None, :], self.chunk_size, axis=0)
-        return {"action": actions}
+        result = {"action": actions}
+        if self.stop_after is not None:
+            result["stop_prob"] = 1.0 if self.requests >= self.stop_after else 0.0
+        self.requests += 1
+        return result
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -111,6 +125,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--tactile-window", type=int, default=0,
                         help="Advertise and check a GelSight window of this many frames (0: no touch). "
                              "Also advertises the left reset pose: run_real moves the arm there first")
+    parser.add_argument("--stop-after", type=int, default=None,
+                        help="Simulate a stop-head checkpoint: stop_prob 0 for this many requests, then 1")
+    parser.add_argument("--train-task", default=None, help="Training task published in metadata (stop-head check)")
     parser.add_argument("--max-payload-mb", type=int, default=64)
     return parser.parse_args(argv)
 
@@ -121,7 +138,8 @@ async def _serve(args: argparse.Namespace) -> None:
     if args.max_payload_mb <= 0:
         raise ValueError("max_payload_mb must be positive")
 
-    policy = HoldCurrentMockPolicy(chunk_size=args.chunk_size, tactile_window=args.tactile_window)
+    policy = HoldCurrentMockPolicy(chunk_size=args.chunk_size, tactile_window=args.tactile_window,
+                                   stop_after=args.stop_after, train_task=args.train_task)
     server = XTrainerWebSocketPolicyServer(
         policy,
         host=args.host,

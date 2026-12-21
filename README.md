@@ -172,23 +172,39 @@ python scripts/xtrainer/train_pi05.py --dataset-root $D --tactile \
 # 正式训练；不加 --tactile 就是同一份数据上不带触觉的对照
 python scripts/xtrainer/train_pi05.py --dataset-root $D --tactile \
   --batch-size 4 --steps 30000 --output-dir outputs/train/pi05_touch
+# 带停止头（LoRA，留出 5 条 episode 做离线评估，见 6.2 节）；对照组去掉 --tactile，其余相同
+python scripts/xtrainer/train_pi05.py --dataset-root $D --tactile --stop-head --holdout-episodes 5,23,41,67,88 \
+  --batch-size 4 --steps 30000 --output-dir outputs/train/pi05_touch_stop
 # 断点续训：指向 train_config.json 或它所在的 pretrained_model 目录，并保留整个检查点目录
 python scripts/xtrainer/train_pi05.py --dataset-root $D \
   --resume outputs/train/pi05_touch/checkpoints/last/pretrained_model
 ```
 
 - `--tactile` 的所有设置（模型包路径和 sha256、窗口、模态、标记点位置、缩放、朝向）都从 `--tactile-contract`（默认 `configs/xtrainer/tactile.json`）读，不要在命令行另外改。编码器冻结，不进优化器，也不存进 `model.safetensors`。
-- 续训时，是否带触觉由检查点决定，不能再加 `--tactile`。
+- 续训时，是否带触觉、是否带停止头都由检查点决定，不能再加 `--tactile` / `--stop-head`。
+- `--stop-head`：同时训练停止头（[doc/pi05_stop_head.md](doc/pi05_stop_head.md)），数据集要有 `phase_index` 列（v3 两态标签，int64，取值 0/1）。它会自动带上 `--policy.stop_head=true`、两个停止词的 token id（`continue` = 6551，`stop` = 7282；本地 tokenizer 存在时启动前核对）以及 LoRA（`--peft.method_type=LORA --peft.r=64 --peft.lora_alpha=64`，`--lora-r` 可改）。LoRA 目标模块由策略决定：开停止头时除了默认的动作专家 q/v 和投影层，再加上 PaliGemma 语言模型各层注意力的 q/k/v/o，`--dry-run` 打印的就是完整命令。`--stop-loss-weight`（λ，默认 0.5）和 `--stop-pos-weight`（stop 类权重，默认 1）也在这里给。
 - 118 只有 12 GB 显存，放不下全量训练，要在显存更大的机器上训练。
 
 ### 6.1 LoRA 或冻结主干
 
 `train_pi05.py` 不转发额外参数。需要其他训练方式时，先用 `--dry-run` 打印命令，在末尾追加参数后直接运行 `python -m lerobot.scripts.lerobot_train ...`。
 
-- **LoRA**：追加 `--peft.method_type=LORA --peft.r=64 ...`。这一版的约定是 LoRA 目标模块不扩大到 PaliGemma、动作专家和 SigLIP 的主干结构上（见 [doc/tactile_integration.md](doc/tactile_integration.md) 第 2 节）。LoRA 检查点不需要合并，可以直接部署（见第 7 节 `--base-model`）。
+- **LoRA**：追加 `--peft.method_type=LORA --peft.r=64 ...`。不开停止头时，默认目标模块只有动作专家的 q/v 和投影层，不扩大到 PaliGemma 和 SigLIP（见 [doc/tactile_integration.md](doc/tactile_integration.md) 第 2 节）。开停止头（`--stop-head`）时 LoRA 由脚本自动加上，并且覆盖 PaliGemma 语言模型的注意力层，停止信号要靠主干学出来。SigLIP 始终不加。LoRA 检查点不需要合并，可以直接部署（见第 7 节 `--base-model`）。
 - **冻结视觉语言主干、只训练动作专家**：追加 `--policy.train_expert_only=true --policy.optimizer_lr=1e-4`。
   训练预设本身就会读取 `optimizer_lr`，不需要关闭预设；关闭后必须自己配置 optimizer 和 scheduler，否则会报错。
   确认是否生效：日志里打印的可训练参数量应比全参数训练少一个量级左右。
+
+### 6.2 停止头离线评估
+
+训练时用 `--holdout-episodes 3,17,40-42` 留出几条 episode（写进 `--dataset.exclude_episodes`），评估脚本默认就读这几条：
+
+```bash
+python scripts/xtrainer/eval_stop_head.py --checkpoint outputs/train/pi05_touch_stop/checkpoints/last/pretrained_model \
+  --dataset-root $D --output-dir outputs/eval/touch        # LoRA 检查点加 --base-model models/pi05-base
+python scripts/xtrainer/eval_stop_head.py --compare outputs/eval/touch outputs/eval/no_touch
+```
+
+输出 `probs.npz`（每帧的 stop_prob、标签、夹爪状态）、`summary.json`（逐帧 AUC 和最好的参数组合）、`grid.csv`（θ × T × 请求间隔的网格：打滑后多久停、漏停率、在倒数第二次抓握里和更早误停的比例）和 `curves/` 下每条 episode 的曲线。抓握按夹爪状态 < 0.8 划分。`--probs probs.npz` 只重算网格，不跑模型。
 
 ## 7. 策略服务（GPU 机器）
 
@@ -206,6 +222,7 @@ python scripts/xtrainer/serve_mock_policy.py --host 0.0.0.0 --port 8000 --tactil
 - 检查点必须是两路相机、7 维输出、单帧输入；启用了历史记忆的会被拒绝。迁移检查点时要连 tokenizer 一起迁移。
 - 触觉检查点要求每次请求都带 `tactile.gelsight`，float32 `[16, 63, 3]`，缺字段、形状或类型不对、有非有限值都会拒绝；不带触觉的检查点收到触觉也会拒绝。`/metadata` 会公布相机、触觉窗口和左臂复位姿态。
 - 协议为 WebSocket + MessagePack，没有认证和 TLS，只能在可信局域网内使用。一个服务端只接一个机器人客户端。
+- **停止头检查点**（`train_pi05.py --stop-head`）：每次响应多一个 `stop_prob`（任务已完成的概率），`/metadata` 声明 `stop_head`、两个 token id 和 `train_tasks`（训练用的任务文字）。`train_tasks` 从检查点 `train_config.json` 记录的数据集读；数据集不在这台机器上时用 `--train-task "Tighten the cup lid."` 给出。模拟服务端用 `serve_mock_policy.py --stop-after N --train-task ...`：前 N 次请求返回 0，之后返回 1。
 
 **Guided RTC**（默认开启，`policy.rtc.enabled: false` 可关闭）：
 
@@ -232,6 +249,7 @@ python scripts/xtrainer/run_real.py --host 127.0.0.1 --port 8000 \
 - `--control-hz` 必须与数据集一致（21），否则动作会被加速或放慢。非 RTC 模式下，服务端预测 50 步，客户端执行前 32 步后再取一次观测。
 - `--bin-gripper` 把低于 0.5 的夹爪值当作闭合，逐步关到 0。默认开启关节和夹爪的 EMA 滤波（`--joint-ema-alpha 0.25`，`--no-ema` 关闭）；关节变化限制默认关闭（`--max-joint-delta`、`--max-gripper-delta`）。
 - RealSense 默认 90 fps（`--camera-fps`），和采集时一致。臂 IP、夹爪串口和相机序列号都可以在命令行设置。`--log-control` 记录控制轨迹。完整参数见 `--help`。
+- **停止头**（服务端声明 `stop_head` 时）：每次请求的 `stop_prob`、观测时间和计时都写进日志（`--log-control` 时写 `stop_check` 事件）。加 `--stop-threshold θ --stop-hold-s T` 后，`stop_prob` 从第一次 ≥ θ 起按观测时间连续保持 T 秒就停止：夹爪平滑张开到 1，手臂保持，结束这一轮。不加 `--stop-threshold` 只记录不停止。`--task` 不在服务端公布的 `train_tasks` 里时，带 `--stop-threshold` 会报错。请求间隔要缩短：顺序模式把 `--action-horizon` 降到 8 左右；RTC 模式用 `--rtc-request-every K`（执行满 K 步就请求下一块）。θ、T 和间隔用离线评估定（第 6.2 节）。
 - 复位姿态暂时沿用采集端的初始姿态。改到数据集 episode 开头的分布，以及推理时是否锁住关节 1 到 5，见 [doc/tactile_next_plan.md](doc/tactile_next_plan.md) B2。
 
 ### 8.1 Planner
