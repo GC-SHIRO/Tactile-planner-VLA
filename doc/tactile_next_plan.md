@@ -17,6 +17,8 @@
 
 ### A2. 训练和评估（训练机 192.168.20.20）
 
+**第 1 到 5 步已完成（2026-12-22）**，结果和局限见 [训练与离线评估报告](pi05_touch_vs_no_touch_report.md)。还剩第 6 步。真机先用 θ = 0.8、T = 0.5 秒，不要缩短 T；请求间隔用 4 帧还是 8 帧，等测完推理延迟再定。
+
 可直接粘贴的命令见 [train_5090.md](train_5090.md)。
 
 数据集用 `Cup_top_1216_phases_21hz_v3_tactile`（118 `~/Gelsight/dataset_lerobot/`，Hugging Face `ShiroAkiyama/cup_top_1216_phases_21hz_v3_tactile`）。在 RTX 5090（32 GB）上训练，用 LoRA：全参数微调放不下（见 `pi05_stop_head.md` 2.2）。
@@ -81,5 +83,5 @@
 
 ## 顺序
 
-- 有训练机器后：A2 第 1 到 6 步。
+- 现在：A2 第 6 步（部署前检查，测推理延迟）。
 - 回到机器旁：B1，然后 B2，最后 B3（B3 需要 A2 的检查点和选好的 θ、T）。
