@@ -12,6 +12,7 @@
 - [doc/train_5090.md](doc/train_5090.md)：5090 训练机上的命令（准备、冒烟、正式训练、评估）
 - [doc/pi05_touch_vs_no_touch_report.md](doc/pi05_touch_vs_no_touch_report.md)：带触觉和不带触觉的训练与离线评估报告（英文）
 - [doc/real_run_tuning.md](doc/real_run_tuning.md)：真机启动、按键、锁轴和调参
+- [doc/exp2_success_rate.md](doc/exp2_success_rate.md)：实验 2，带触觉和不带触觉模型各 20 次的真机成功率测试（步骤、判定、记录表、打包）
 - [doc/pi05_stop_head.md](doc/pi05_stop_head.md)：Pi05 停止头（用 lm_head 输出停止信号）的设计和实施状态
 - [doc/gelsight_marker_encoding.md](doc/gelsight_marker_encoding.md)：GelSight 画面怎样编码成每个标记点的 (dx, dy, Z)
 
