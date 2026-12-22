@@ -56,8 +56,11 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
                          gripper_ema_jump_threshold=0.4,
                          joint_indices=JOINT_INDICES, gripper_indices=GRIPPER_INDICES,
                          stop_threshold=None, stop_hold_s=0.0, rtc_request_every=None,
-                         stop_gripper_step=STOP_GRIPPER_STEP):
+                         stop_gripper_step=STOP_GRIPPER_STEP, operator_stop=None):
     """Run the control loop; returns ``{"steps", "stopped", "stop_prob"}``.
+
+    ``operator_stop`` is polled every step and while waiting for the policy; once it returns True the run
+    ends and the arm holds where it is, with the gripper left alone (result key ``operator_stopped``).
 
     With a stop-head server (metadata ``stop_head``) every response's ``stop_prob`` is logged; with
     ``stop_threshold`` set the :class:`StopWindow` rule ends the run by opening the gripper smoothly to 1
@@ -136,6 +139,28 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
                 break
         stop_state["stopped"] = True
 
+    def operator_stopped():
+        if operator_stop is None or not operator_stop():
+            return False
+        logger.warning("Operator stop at step %d: holding the current pose", step)
+        if log is not None:
+            log.write("operator_stop", control_timestep=step)
+        return True
+
+    async def request_or_stop(observation):
+        """A request the loop waits for; None if the operator stops the run first."""
+        task = asyncio.create_task(request(observation))
+        try:
+            while operator_stop is not None and not task.done():
+                if operator_stop():
+                    return None
+                await asyncio.wait({task}, timeout=0.05)
+            return await task
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
     async def request(observation, prefix=None):
         payload = payload_fn(observation)
         if rtc:
@@ -156,7 +181,9 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
         started = clock()
         observation, observed_at = observe()
         initial_state = np.asarray(observation[state_key], dtype=np.float64).copy()
-        response = await request(observation)
+        response = await request_or_stop(observation)
+        if operator_stopped() or response is None:
+            return {"steps": step, "stopped": False, "stop_prob": None, "operator_stopped": True}
         actions, model = unpack(response)
         if check_stop(response, observed_at):
             await release_and_stop()
@@ -164,7 +191,11 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
         delay = max(1, int(np.ceil((clock() - started) / period)) + 2)
         index = 0
         deadline = clock()
+        by_operator = False
         while step < max_steps:
+            if operator_stopped():
+                by_operator = True
+                break
             if pending is not None and pending.done():
                 response = pending.result()
                 pending = None
@@ -195,7 +226,9 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
                     raise RuntimeError("RTC queue exhausted; stopping")
                 observation, observed_at = observe()
                 last_sent = np.asarray(environment.apply_action(observation[state_key], pace=False))
-                response = await request(observation)
+                response = await request_or_stop(observation)
+                if response is None:
+                    continue  # the check at the top of the loop ends the run
                 actions, model = unpack(response)
                 if check_stop(response, observed_at):
                     await release_and_stop()
@@ -252,7 +285,8 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
             step += 1
             deadline = max(deadline + period, clock())
             await sleep(max(0, deadline - clock()))
-        return {"steps": step, "stopped": stop_state["stopped"], "stop_prob": stop_state["stop_prob"]}
+        result = {"steps": step, "stopped": stop_state["stopped"], "stop_prob": stop_state["stop_prob"]}
+        return {**result, "operator_stopped": True} if by_operator else result
     finally:
         if pending is not None:
             pending.cancel()

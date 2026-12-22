@@ -36,6 +36,8 @@ IMAGE_KEYS = (TOP_IMAGE_KEY, LEFT_WRIST_IMAGE_KEY)
 ACTION_DIM = 7
 JOINT_INDICES = slice(0, 6)
 GRIPPER_INDEX = 6
+# A locked joint may read this far from its locked value before the run stops.
+LOCK_TOLERANCE_RAD = float(np.deg2rad(3.0))
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -71,6 +73,7 @@ class XTrainerRealEnvironment:
     _enabled_arms: list[Any] = field(default_factory=list, init=False, repr=False)
     _tactile_step_done: bool = field(default=False, init=False, repr=False)
     _holding: bool = field(default=False, init=False, repr=False)
+    _lock: np.ndarray | None = field(default=None, init=False, repr=False)
 
     last_observation_timing_ms: dict[str, float] = field(default_factory=dict, init=False)
     last_action_timing_ms: dict[str, float] = field(default_factory=dict, init=False)
@@ -88,6 +91,7 @@ class XTrainerRealEnvironment:
 
     def reset(self) -> dict[str, Any]:
         self._closed = False
+        self._lock = None
         self._connect_all()
         self._last_state = self._read_state()
         return self.get_observation()
@@ -95,7 +99,7 @@ class XTrainerRealEnvironment:
     def get_observation(self) -> dict[str, Any]:
         started = time.perf_counter()
         self.last_observation_timing_ms = {}
-        state = self._read_state()
+        state = self._locked_state(self._read_state())
         camera_observations = self._read_images()
         observation = {STATE_KEY: state, **camera_observations, TASK_KEY: self.task}
         if self.tactile is not None and self.tactile.started:
@@ -107,6 +111,39 @@ class XTrainerRealEnvironment:
         self.last_observation_timing_ms["total"] = (time.perf_counter() - started) * 1000
         _LOGGER.info("Observation stages ms: %s", {k: round(v, 2) for k, v in self.last_observation_timing_ms.items()})
         return observation
+
+    def read_state(self) -> np.ndarray:
+        """Measured joints and gripper (no cameras, no GelSight, no lock)."""
+        return self._read_state()
+
+    def lock_joints(self, joints: Any) -> None:
+        """Hold the first joints (J1-J5 in the screw task) at fixed values from now on.
+
+        Every action has them replaced, whatever the policy returns, and observations report exactly
+        the locked values. The second part matters: these joints are constant in the training data, so
+        their normalization range is zero and any encoder noise would reach the policy as an extreme
+        value. A joint that really moved away from the lock raises instead.
+        """
+        lock = np.asarray(joints, dtype=np.float32)
+        if lock.ndim != 1 or not 0 < len(lock) <= 6 or not np.isfinite(lock).all():
+            raise ValueError("lock_joints needs 1 to 6 finite joint values")
+        previous, self._lock = self._lock, lock
+        try:
+            self._locked_state(self._read_state())
+        except BaseException:
+            self._lock = previous
+            raise
+
+    def _locked_state(self, state: np.ndarray) -> np.ndarray:
+        if self._lock is None:
+            return state
+        error = np.abs(state[:len(self._lock)] - self._lock)
+        if np.max(error) > LOCK_TOLERANCE_RAD:
+            joint = int(np.argmax(error))
+            raise RuntimeError(f"J{joint + 1} is {np.rad2deg(error[joint]):.1f} deg away from its locked position")
+        state = state.copy()
+        state[:len(self._lock)] = self._lock
+        return state
 
     def hold(self) -> np.ndarray:
         """Command the measured state (no cameras, no GelSight), e.g. when stopping after an error."""
@@ -156,6 +193,9 @@ class XTrainerRealEnvironment:
         """
 
         action = self._validate_action(action)
+        if self._lock is not None and not self._holding:  # hold() keeps the measured pose
+            action = action.copy()
+            action[:len(self._lock)] = self._lock
         if self._last_state is None:
             self._last_state = self._read_state()
         limited = self._limit_action(action, self._last_state)

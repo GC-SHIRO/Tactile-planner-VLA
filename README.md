@@ -11,6 +11,7 @@
 - [doc/tactile_next_plan.md](doc/tactile_next_plan.md)：下一阶段计划（训练和评估、真机）
 - [doc/train_5090.md](doc/train_5090.md)：5090 训练机上的命令（准备、冒烟、正式训练、评估）
 - [doc/pi05_touch_vs_no_touch_report.md](doc/pi05_touch_vs_no_touch_report.md)：带触觉和不带触觉的训练与离线评估报告（英文）
+- [doc/real_run_tuning.md](doc/real_run_tuning.md)：真机启动、按键、锁轴和调参
 - [doc/pi05_stop_head.md](doc/pi05_stop_head.md)：Pi05 停止头（用 lm_head 输出停止信号）的设计和实施状态
 - [doc/gelsight_marker_encoding.md](doc/gelsight_marker_encoding.md)：GelSight 画面怎样编码成每个标记点的 (dx, dy, Z)
 
@@ -269,13 +270,13 @@ python scripts/xtrainer/run_real.py --host 127.0.0.1 --port 8000 \
 - 加 `--execute` 才会使能并移动机器人。执行前清空工作区，确认急停可用。
 - 只连左臂、左夹爪、`top` 和 `left_wrist` 两路相机。`--task` 要和训练数据的任务文字逐字一致。
 - **GelSight 由服务端决定**：服务端是触觉检查点时，客户端才打开 GelSight Mini（`--gelsight-device` 可以是 `/dev/videoN`、OpenCV 序号或名字里的序列号，默认用唯一接着的那台）。服务端要触觉而本机没有 GelSight，会在使能机械臂之前报错。
-- **参考帧**：每一轮先到复位姿态，等左夹爪真正张开并稳定，再等 1 s，然后取 GelSight 参考帧，之后才开始推理。这时胶面不能接触任何东西。第一次观测的窗口是 16 份全零，和每条训练 episode 的开头相同。
+- **参考帧**：每一轮到预设位姿（`--no-start-pose` 时是复位姿态）后，等左夹爪真正张开并稳定，再等 1 s，然后取 GelSight 参考帧，之后才开始推理。这时胶面不能接触任何东西。第一次观测的窗口是 16 份全零，和每条训练 episode 的开头相同。
 - 读 GelSight 的方式和采集端一致（MJPG、裁边、缩放到 320×240、q95 JPEG 编解码），`--gelsight-jpeg-quality 0` 跳过 JPEG 这一步，`--tactile-contract` 要和训练时相同。
 - `--control-hz` 必须与数据集一致（21），否则动作会被加速或放慢。非 RTC 模式下，服务端预测 50 步，客户端执行前 32 步后再取一次观测。
 - `--bin-gripper` 把低于 0.5 的夹爪值当作闭合，逐步关到 0。默认开启关节和夹爪的 EMA 滤波（`--joint-ema-alpha 0.25`，`--no-ema` 关闭）；关节变化限制默认关闭（`--max-joint-delta`、`--max-gripper-delta`）。
 - RealSense 默认 90 fps（`--camera-fps`），和采集时一致。臂 IP、夹爪串口和相机序列号都可以在命令行设置。`--log-control` 记录控制轨迹。完整参数见 `--help`。
 - **停止头**（服务端声明 `stop_head` 时）：每次请求的 `stop_prob`、观测时间和计时都写进日志（`--log-control` 时写 `stop_check` 事件）。加 `--stop-threshold θ --stop-hold-s T` 后，`stop_prob` 从第一次 ≥ θ 起按观测时间连续保持 T 秒就停止：夹爪平滑张开到 1，手臂保持，结束这一轮。不加 `--stop-threshold` 只记录不停止。`--task` 不在服务端公布的 `train_tasks` 里时，带 `--stop-threshold` 会报错。请求间隔要缩短：顺序模式把 `--action-horizon` 降到 8 左右；RTC 模式用 `--rtc-request-every K`（执行满 K 步就请求下一块）。θ、T 和间隔用离线评估定（第 6.2 节）。
-- 复位姿态暂时沿用采集端的初始姿态。改到数据集 episode 开头的分布，以及推理时是否锁住关节 1 到 5，见 [doc/tactile_next_plan.md](doc/tactile_next_plan.md) B2。
+- **启动位姿和锁轴**（默认开启）：先回复位姿态，按回车慢速移到录制的预设位姿并锁定关节 1 到 5，再按回车开始推理；空格或 q 随时停止。推理时只有关节 6 和夹爪会动。按键、位姿来源和滤波限幅的尝试值见 [doc/real_run_tuning.md](doc/real_run_tuning.md)。`--no-start-pose` 关闭这一流程，不要用于锁轴数据训练的检查点。
 
 ### 8.1 Planner
 

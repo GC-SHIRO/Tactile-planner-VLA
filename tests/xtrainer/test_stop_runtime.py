@@ -273,7 +273,7 @@ def test_stop_head_loop_against_mock_server():
             args = run_real.parse_args(["--host", "127.0.0.1", "--port", str(server.port), "--execute",
                                         "--max-steps", "200", "--action-horizon", "4", "--control-hz", "200",
                                         "--image-jpeg-quality", "0", "--task", "Tighten the cup lid.",
-                                        "--stop-threshold", "0.5", "--stop-hold-s", "0"])
+                                        "--stop-threshold", "0.5", "--stop-hold-s", "0", "--no-start-pose"])
             await run_real.run(args, environment=environment)
         finally:
             await server.stop()

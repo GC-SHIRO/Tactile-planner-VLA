@@ -118,7 +118,7 @@ def test_pi05_startup_resets_before_inference(monkeypatch, ema_args, expected_em
         smooth_reset=smooth_reset, close=lambda: events.append("hardware_close"))
     policy = SimpleNamespace(connect=connect, reset=reset, close=close)
     monkeypatch.setattr(run_real, "run_control_loop", loop)
-    args = run_real.parse_args(["--host", "localhost", "--execute", *ema_args])
+    args = run_real.parse_args(["--host", "localhost", "--execute", "--no-start-pose", *ema_args])
     asyncio.run(run_real.run(args, policy=policy, environment=environment))
     assert events == ["connect_hardware", "enable", "pose_reset", "policy_reset",
                       "inference", "hardware_close", "policy_close"]
@@ -421,7 +421,7 @@ def test_touch_startup_takes_the_reference_after_the_reset_pose(monkeypatch):
         start_tactile_episode=lambda: events.append("tactile_reference"), close=lambda: events.append("hardware_close"))
     policy = SimpleNamespace(connect=connect, reset=lambda: record("policy_reset"), close=lambda: record("policy_close"))
     monkeypatch.setattr(run_real, "run_control_loop", loop)
-    args = run_real.parse_args(["--host", "localhost", "--execute"])
+    args = run_real.parse_args(["--host", "localhost", "--execute", "--no-start-pose"])
     asyncio.run(run_real.run(args, policy=policy, environment=environment))
     assert events == ["connect_hardware", "enable", "pose_reset", ("gripper_settled", 1.0), "tactile_reference",
                       "policy_reset", "inference", "hardware_close", "policy_close"]
@@ -530,7 +530,7 @@ def test_left_arm_touch_loop_against_mock_server(tmp_path):
         try:
             args = run_real.parse_args(["--host", "127.0.0.1", "--port", str(server.port), "--execute",
                                         "--max-steps", "10", "--action-horizon", "4", "--control-hz", "200",
-                                        "--image-jpeg-quality", "0"])
+                                        "--image-jpeg-quality", "0", "--no-start-pose"])
             await run_real.run(args, environment=environment)
         finally:
             await server.stop()

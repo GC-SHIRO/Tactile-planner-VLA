@@ -1,0 +1,10 @@
+{
+  "name": "pose-1217-173945",
+  "source": "X-Trainer-Data-tui scripts/dobot_config/axis_presets.json, recorded 2026-12-17T17:39:45; J1-J5 equal the axis lock of all 94 episodes of Cup_top_1216",
+  "preset_joints_rad": [-1.5238250834874292, -0.4980383588896718, -0.7759617266372757, -0.3355539302089463, 1.531009364834121, 1.3811976322257862],
+  "start_j6_deg": 118.82,
+  "start_j6_source": "Median J6 of the first frame of the 94 episodes (88.1 to 147.4 deg). The preset's own J6 (79.1 deg) is below every angle in the training data",
+  "start_gripper": 0.967,
+  "home_via_deg": [-90, 30, -110, 20, 90, 90],
+  "home_via_source": "HOME_VIA of the collector (dobot_control/motion.py): raised point passed on the way to the reset pose"
+}
