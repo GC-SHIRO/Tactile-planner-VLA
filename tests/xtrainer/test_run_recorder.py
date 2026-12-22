@@ -51,7 +51,9 @@ def test_the_demo_video_is_rendered(tmp_path):
     record(folder)
     run_real.render_demo(folder)
     video = cv2.VideoCapture(str(folder / "demo.mp4"))
-    assert (video.get(3), video.get(4)) == (1920, 1080) and video.get(7) >= 30
+    frames = len((folder / "frames.jsonl").read_text().splitlines())
+    assert (video.get(3), video.get(4)) == (1920, 1080)
+    assert video.get(7) >= frames + 3 * 50 - 2  # the last frame is held for END_HOLD_S at the 50 Hz of this run
 
 
 def test_recording_failures_never_reach_the_run(tmp_path, monkeypatch):

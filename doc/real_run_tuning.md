@@ -25,7 +25,7 @@ python scripts/xtrainer/run_real.py --host 192.168.20.20 --port 8000 --task "Tig
 - `control.jsonl`：控制日志，已包含 `--log-control` 的内容，不用再加这个参数。
 - 录制或渲染出错不影响运行。重新渲染：`python tools/render_run_demo.py outputs/xtrainer/runs/<UTC>`。
 
-视频里的橙色箭头是当前动作块接下来 0.5 秒的计划（弧线为关节 6，直线为夹爪）。箭头位置跟腕部相机的安装角度有关，写在 `tools/render_run_demo.py` 的 `PLAN_LAYOUTS` 里：`mount_1222`（默认）按 2026-12-22 真机的画面标定，`dataset_1217` 是训练数据的画面，用 `--plan-layout` 选。相机重新安装后，要按新画面量杯盖中心和夹爪位置，新增一组。GelSight 打滑时标记点跟踪不可靠，视频里不画箭头；发给模型的数据不变。
+视频右上角绿色 INFERRING 表示推理中，停止后变成红色 STOP；最后一帧停留 3 秒（`--end-hold` 可改）。橙色箭头是当前动作块接下来 0.5 秒的计划（弧线为关节 6，直线为夹爪）。箭头位置跟腕部相机的安装角度有关，写在 `tools/render_run_demo.py` 的 `PLAN_LAYOUTS` 里：`mount_1222`（默认）按 2026-12-22 真机的画面标定，`dataset_1217` 是训练数据的画面，用 `--plan-layout` 选。相机重新安装后，要按新画面量杯盖中心和夹爪位置，新增一组。GelSight 打滑时标记点跟踪不可靠，视频里不画箭头；发给模型的数据不变。
 
 ## 2. 启动流程和按键
 

@@ -36,6 +36,8 @@ W, H, VIEW_Y, VIEW_W, VIEW_H = 1920, 1080, 70, 640, 480
 X0, X1 = 120, W - 40
 BG, INK, MUTED, GRID, SHADE = (25,) * 3, (239,) * 3, (156,) * 3, (48,) * 3, (38,) * 3
 BLUE, FAINT, RED, ORANGE = (51, 140, 237), (52, 74, 98), (230, 80, 80), (255, 170, 40)
+GREEN = (46, 160, 90)
+END_HOLD_S = 3.0  # the last frame stays on screen this long
 # GelSight arrows
 Z_MAX, ARROW_GAIN, TRACK_LIMIT, OUTLIER_PX, LOST_FRACTION = 35.0, 3.0, 0.6, 7.0, 0.25
 # Planned motion on the left wrist view (640x480). J6+ turns the gripper clockwise in this image in both
@@ -253,7 +255,7 @@ def chart(run: Run, color, title: str) -> np.ndarray:
     return np.array(pil)
 
 
-def render(folder: Path, out: Path, plan_layout: str = DEFAULT_PLAN_LAYOUT) -> None:
+def render(folder: Path, out: Path, plan_layout: str = DEFAULT_PLAN_LAYOUT, end_hold_s: float = END_HOLD_S) -> None:
     layout = PLAN_LAYOUTS[plan_layout]
     run = Run(folder)
     title = "   |   ".join([f"Autonomous run {datetime.fromtimestamp(run.info['started_unix']):%Y-%m-%d %H:%M}",
@@ -264,7 +266,7 @@ def render(folder: Path, out: Path, plan_layout: str = DEFAULT_PLAN_LAYOUT) -> N
     clock_font, pill_font = load_font(22), load_font(18)
 
     def frame(index: int) -> bytes:
-        t = index / run.hz
+        t = min(index / run.hz, run.duration)
         cursor = int(X0 + (X1 - X0) * min(t / run.duration, 1))
         image = faint.copy()
         image[575:, :cursor] = bright[575:, :cursor]
@@ -297,8 +299,13 @@ def render(folder: Path, out: Path, plan_layout: str = DEFAULT_PLAN_LAYOUT) -> N
             draw.text((12, VIEW_Y + VIEW_H - 28), f"J6 {turn:+.0f} deg   gripper {state}", **overlay)
         draw.text((X1, 6), f"{t:5.1f} s", font=clock_font, fill=INK, anchor="ra")
         if run.end_t is not None and t >= run.end_t:
-            draw.rounded_rectangle([W - 230, 5, W - 130, 33], 8, fill=RED)
-            draw.text((W - 180, 19), "STOP", font=pill_font, fill=(255, 255, 255), anchor="mm")
+            status, color = "STOP", RED
+        elif index / run.hz > run.duration:  # hold after a run that ended without a stop
+            status, color = "ENDED", MUTED
+        else:
+            status, color = "INFERRING", GREEN
+        draw.rounded_rectangle([W - 270, 5, W - 130, 33], 8, fill=color)
+        draw.text((W - 200, 19), status, font=pill_font, fill=(255, 255, 255), anchor="mm")
         return np.asarray(pil).tobytes()
 
     if not shutil.which("ffmpeg"):
@@ -308,11 +315,16 @@ def render(folder: Path, out: Path, plan_layout: str = DEFAULT_PLAN_LAYOUT) -> N
         ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
          "-r", f"{run.hz:g}", "-i", "-", "-c:v", "libx264", "-preset", "fast", "-threads", "6",
          "-pix_fmt", "yuv420p", "-crf", "20", "-movflags", "+faststart", str(out)], stdin=subprocess.PIPE)
-    total = int(run.duration * run.hz) + 1
+    recorded = int(run.duration * run.hz) + 1
     with ThreadPoolExecutor(8) as pool:
-        for first in range(0, total, 32):  # bounded, so frames never pile up in memory
-            for data in pool.map(frame, range(first, min(total, first + 32))):
+        for first in range(0, recorded, 32):  # bounded, so frames never pile up in memory
+            for data in pool.map(frame, range(first, min(recorded, first + 32))):
                 ffmpeg.stdin.write(data)
+    last = frame(recorded)  # the final picture, held
+    hold = round(max(0.0, end_hold_s) * run.hz)
+    for _ in range(hold):
+        ffmpeg.stdin.write(last)
+    total = recorded + hold
     ffmpeg.stdin.close()
     if ffmpeg.wait() != 0:
         raise SystemExit("ffmpeg failed")
@@ -325,8 +337,9 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=None, help="default: RUN_DIR/demo.mp4")
     parser.add_argument("--plan-layout", choices=sorted(PLAN_LAYOUTS), default=DEFAULT_PLAN_LAYOUT,
                         help="where the planned-motion arrows go on the wrist view (depends on the camera mount)")
+    parser.add_argument("--end-hold", type=float, default=END_HOLD_S, help="seconds the last frame stays on screen")
     args = parser.parse_args()
-    render(args.run_dir, args.out or args.run_dir / "demo.mp4", args.plan_layout)
+    render(args.run_dir, args.out or args.run_dir / "demo.mp4", args.plan_layout, args.end_hold)
 
 
 if __name__ == "__main__":
