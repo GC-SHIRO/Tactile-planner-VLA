@@ -38,10 +38,18 @@ BG, INK, MUTED, GRID, SHADE = (25,) * 3, (239,) * 3, (156,) * 3, (48,) * 3, (38,
 BLUE, FAINT, RED, ORANGE = (51, 140, 237), (52, 74, 98), (230, 80, 80), (255, 170, 40)
 # GelSight arrows
 Z_MAX, ARROW_GAIN, TRACK_LIMIT, OUTLIER_PX, LOST_FRACTION = 35.0, 3.0, 0.6, 7.0, 0.25
-# Planned motion, placed for the left wrist camera: the lid held by the gripper is centred on PLAN_CENTRE
-# (640x480) and J6+ turns the gripper clockwise in this image. Adjust these after remounting the camera.
-PLAN_HORIZON_S, PLAN_CENTRE, PLAN_RADIUS, PLAN_ANGLE_GAIN = 0.5, (352, 90), 128, 2.0
-FINGERS_X, FINGERS_Y = (195, 515), 168
+# Planned motion on the left wrist view (640x480). J6+ turns the gripper clockwise in this image in both
+# mounts (measured from the scene rotation between frames). The arc is drawn around the lid centre, at
+# ``arc_at`` degrees (90 = below the lid, 270 = above, image y pointing down); the gripper arrows sit beside
+# the finger pads. Measure a new layout after remounting the camera (doc/real_run_tuning.md).
+PLAN_HORIZON_S, PLAN_ANGLE_GAIN = 0.5, 2.0
+PLAN_LAYOUTS = {
+    # Real runs from 2026-12-22: lid centre (346, 285), radius 84 px (Hough, 80 frames of run 20261222T075059Z).
+    "mount_1222": {"centre": (346, 285), "radius": 115, "arc_at": 270, "fingers_x": (180, 510), "fingers_y": 275},
+    # Training data Cup_top_1216 (collected 2026-12-17): the lid sits at the top of the image.
+    "dataset_1217": {"centre": (352, 90), "radius": 128, "arc_at": 90, "fingers_x": (195, 515), "fingers_y": 168},
+}
+DEFAULT_PLAN_LAYOUT = "mount_1222"
 END_TEXT = {"stop_head": "ended by the stop head", "operator_stop": "stopped by the operator",
             "max_steps": "step limit reached", "interrupted": "interrupted", "error": "ended by an error"}
 TURBO = cv2.applyColorMap(np.arange(256, dtype=np.uint8)[:, None], cv2.COLORMAP_TURBO)[:, 0, ::-1]
@@ -168,7 +176,7 @@ def draw_gelsight(run: Run, rgb: np.ndarray) -> tuple[np.ndarray, bool]:
     return out, not keep.any()
 
 
-def draw_plan(image: np.ndarray, turn_deg: float, gripper: float) -> None:
+def draw_plan(image: np.ndarray, turn_deg: float, gripper: float, layout: dict) -> None:
     def arrow(points, tip):
         points = np.asarray(points, float)
         d = points[-1] - points[-2]
@@ -181,13 +189,14 @@ def draw_plan(image: np.ndarray, turn_deg: float, gripper: float) -> None:
         cv2.fillPoly(image, [head], ORANGE, cv2.LINE_AA, 4)
 
     if abs(turn_deg) >= 2:
-        angle = np.radians(90 + np.linspace(-0.5, 0.5, 40) * turn_deg * PLAN_ANGLE_GAIN)
-        arrow(np.stack([PLAN_CENTRE[0] + PLAN_RADIUS * np.cos(angle),
-                        PLAN_CENTRE[1] + PLAN_RADIUS * np.sin(angle)], 1), 20)
+        (cx, cy), radius = layout["centre"], layout["radius"]
+        angle = np.radians(layout["arc_at"] + np.linspace(-0.5, 0.5, 40) * turn_deg * PLAN_ANGLE_GAIN)
+        arrow(np.stack([cx + radius * np.cos(angle), cy + radius * np.sin(angle)], 1), 20)
     if abs(gripper) >= 0.06:
         length, inwards = 15 + 55 * min(abs(gripper), 1), -np.sign(gripper)
-        for x, direction in zip(FINGERS_X, (inwards, -inwards)):
-            arrow([(x - direction * length / 2, FINGERS_Y), (x + direction * length / 2, FINGERS_Y)], 18)
+        y = layout["fingers_y"]
+        for x, direction in zip(layout["fingers_x"], (inwards, -inwards)):
+            arrow([(x - direction * length / 2, y), (x + direction * length / 2, y)], 18)
 
 
 def chart(run: Run, color, title: str) -> np.ndarray:
@@ -244,7 +253,8 @@ def chart(run: Run, color, title: str) -> np.ndarray:
     return np.array(pil)
 
 
-def render(folder: Path, out: Path) -> None:
+def render(folder: Path, out: Path, plan_layout: str = DEFAULT_PLAN_LAYOUT) -> None:
+    layout = PLAN_LAYOUTS[plan_layout]
     run = Run(folder)
     title = "   |   ".join([f"Autonomous run {datetime.fromtimestamp(run.info['started_unix']):%Y-%m-%d %H:%M}",
                             str(run.info.get("task", "")), END_TEXT.get(run.reason, run.reason)])
@@ -269,7 +279,7 @@ def render(folder: Path, out: Path) -> None:
             else:
                 view = cv2.resize(view, (VIEW_W, VIEW_H))
                 if source == "left_wrist" and plan:
-                    draw_plan(view, plan[1], plan[2])
+                    draw_plan(view, plan[1], plan[2], layout)
             image[VIEW_Y:VIEW_Y + VIEW_H, i * VIEW_W:(i + 1) * VIEW_W] = view
         if "gelsight" in run.latest:
             image[VIEW_Y + 20:VIEW_Y + 20 + len(bar), W - 30:W - 18] = bar
@@ -313,8 +323,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("run_dir", type=Path)
     parser.add_argument("--out", type=Path, default=None, help="default: RUN_DIR/demo.mp4")
+    parser.add_argument("--plan-layout", choices=sorted(PLAN_LAYOUTS), default=DEFAULT_PLAN_LAYOUT,
+                        help="where the planned-motion arrows go on the wrist view (depends on the camera mount)")
     args = parser.parse_args()
-    render(args.run_dir, args.out or args.run_dir / "demo.mp4")
+    render(args.run_dir, args.out or args.run_dir / "demo.mp4", args.plan_layout)
 
 
 if __name__ == "__main__":

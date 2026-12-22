@@ -33,7 +33,8 @@ def test_a_run_is_recorded_on_the_clock_of_the_control_log(tmp_path):
     frames = [json.loads(line) for line in (folder / "frames.jsonl").read_text().splitlines()]
     steps = events(folder, "control_step")
     assert len(steps) == 40 and len(frames) >= 30
-    assert frames[0]["t"] <= steps[0]["send_started_monotonic"] and frames[-1]["t"] >= steps[-1]["send_started_monotonic"] - 0.1
+    # the mock answers at once, so the first step can come before the recorder thread has run
+    assert frames[0]["t"] <= steps[0]["send_started_monotonic"] + 0.05 and frames[-1]["t"] >= steps[-1]["send_started_monotonic"] - 0.1
     assert all(f["sources"] == ["left_wrist", "top"] for f in frames)
     chunks = events(folder, "action_chunk")
     assert chunks[0]["control_timestep"] == 0
@@ -103,3 +104,14 @@ def test_marker_filter():
     assert not reliable_markers(shear, cells, 32.1).any()
     shear[:] = np.nan
     assert not reliable_markers(shear, cells, 32.1).any()
+
+
+def test_plan_arrows_follow_the_layout():
+    from tools.render_run_demo import PLAN_LAYOUTS, draw_plan
+    for name, layout in PLAN_LAYOUTS.items():
+        image = np.zeros((480, 640, 3), np.uint8)
+        draw_plan(image, 20.0, -0.5, layout)
+        ys, xs = np.nonzero(image.any(axis=2))
+        arc_y = layout["centre"][1] + layout["radius"] * np.sin(np.radians(layout["arc_at"]))
+        assert abs(np.median(ys) - np.mean([arc_y, layout["fingers_y"]])) < 60, name
+        assert xs.min() < layout["fingers_x"][0] < layout["fingers_x"][1] < xs.max(), name
