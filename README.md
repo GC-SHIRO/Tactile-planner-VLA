@@ -13,7 +13,7 @@
 - [doc/pi05_touch_vs_no_touch_report.md](doc/pi05_touch_vs_no_touch_report.md)：带触觉和不带触觉的训练与离线评估报告（英文）
 - [doc/real_run_tuning.md](doc/real_run_tuning.md)：真机启动、按键、锁轴和调参
 - [doc/exp2_success_rate.md](doc/exp2_success_rate.md)：实验 2，带触觉和不带触觉模型各 20 次的真机成功率测试（步骤、判定、记录表、打包）
-- [doc/figures/exp1/](doc/figures/exp1/)：第一次成功的真机运行（2026-12-22 12:47）的动作、停止头、顿挫修复前后和延迟图
+- [doc/figures/exp1/](doc/figures/exp1/README.md)：第一次成功的真机运行（2026-12-22 12:47）的动作、停止头、顿挫修复前后和延迟图
 - [doc/pi05_stop_head.md](doc/pi05_stop_head.md)：Pi05 停止头（用 lm_head 输出停止信号）的设计，已实现并在真机上使用
 - [doc/gelsight_marker_encoding.md](doc/gelsight_marker_encoding.md)：GelSight 画面怎样编码成每个标记点的 (dx, dy, Z)
 
