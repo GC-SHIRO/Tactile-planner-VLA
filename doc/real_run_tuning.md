@@ -15,7 +15,7 @@ python scripts/xtrainer/serve_policy.py --checkpoint outputs/train/pi05_touch_st
 
 ```bash
 python scripts/xtrainer/run_real.py --host 192.168.20.20 --port 8000 --task "Tighten the cup lid." --execute \
-  --max-steps 1000 --log-control --stop-threshold 0.8 --stop-hold-s 0.5 \
+  --max-steps 1000 --log-control --stop-threshold 0.95 --stop-hold-s 0 \
   --rtc-request-every 2 --joint-ema-alpha 0.5 --gripper-ema-alpha 0.7 --max-joint-step 0.08
 ```
 
@@ -72,11 +72,35 @@ python scripts/xtrainer/run_real.py --host 192.168.20.20 --port 8000 --task "Tig
 | **B 跟手** | 0.7 | 0.7 | 0.12 | 2 | A 平稳，但转动落后或夹爪和旋转配合不上 |
 | **C 平滑** | 0.35 | 0.5 | 0.08 | 2 | A 有抖动或顿挫 |
 | **D 不滤波** | `--no-ema` | 无 | 0.12 | 2 | 判断问题来自滤波还是模型 |
-| **E 少切换** | 同最好的一组 | 同左 | 同左 | 4 | 换动作块时跳动 |
+| **E 少切换** | 同最好的一组 | 同左 | 同左 | 4 | 换动作块时跳动。单次触发的停止会晚约 2 帧 |
 
 - **限幅用 `--max-joint-step`，不要用 `--max-joint-delta`。** 后者有时相对实测位置计算，而实测位置在快转时会落后十度左右，正常动作也会被截掉。`--max-delta-per-step` 会连夹爪一起限住，也不要用。
-- **换块跳动**：看日志 `RTC seam` 里的 `revised_next_target_delta_rad`。经常超过 0.08 时先试 E，再考虑把服务端 `configs/xtrainer/deploy.yaml` 的 `execution_horizon` 从 10 改到 16。
-- **请求间隔 = `request-every` + 延迟折合的帧数。** 延迟 3 帧（143 ms）、K = 2 时约 5 帧一次。看日志 `Stop head` 里的 `request_interval_s`，保持在 0.38 s（8 帧）以内，离线评估只覆盖到这里。
-- **停止头**：先固定 θ = 0.8、T = 0.5 s。提前停就把 T 加到 0.6；不要减小 T，原因见[评估报告](pi05_touch_vs_no_touch_report.md) 4.3 节。
+- **换块跳动**：服务端 `configs/xtrainer/deploy.yaml` 的 `execution_horizon` 决定新动作块从第几步起不再受旧动作约束，要明显大于延迟步数（日志里的 `elapsed_steps` + 2，目前是 9 到 10）。改了要重启服务端。
+- **请求间隔 = `request-every` + 延迟折合的帧数。** 首次真机运行实测延迟约 7 帧（服务端推理约 225 ms），K = 2 时每 9 帧（0.43 s）一次。
+
+## 5. 停止头
+
+在 5 条留出 episode 上按 9 帧间隔评估（触觉检查点）：
+
+| `--stop-threshold` | `--stop-hold-s` | 误停 | 漏停 | 延迟中位数 |
+| --- | --- | --- | --- | --- |
+| **0.95** | **0**（单次触发，现用） | 20% | 0% | 0.24 s |
+| 0.95 | 0.35（连续两次） | 2% | 0% | 0.67 s |
+| 0.8 | 0.5（旧参数） | 0% | 29% | 1.05 s |
+
+- 单次触发的误停全部来自第 88 条，它在标注的打滑前约 2.7 s 就冲到 0.99 以上，提高阈值挡不住。
+- 每次停下后检查盖子是否拧紧。经常没拧紧就停，把 `--stop-hold-s` 改成 0.35。
+- 保持时间按请求间隔取整：间隔 0.43 s 时，0.5 s 实际要连续三次、约 0.86 s，旧参数因此没有触发过。
+- 不带触觉的检查点没有按 9 帧间隔评估，对比前要先重选参数。
+
+## 6. 首次真机运行（2026-12-22）
+
+A 组参数，`execution_horizon` 10，停止头 0.8 / 0.5 s。两次运行 220 步和 1000 步，停止头都没有触发。
+
+- **顿挫来源一**：`execution_horizon` 10 和延迟参数 9 到 10 几乎相等，没有过渡段，动作在第 10 步附近突变。离线回放两条留出 episode，关节 6 的最大突变从 12.4° 降到 2.7°（改为 16），误差从 8.5° 变为 9.1°；改为 20 或 30 更平滑，但误差升到 10.5° 和 13.5°。现在用 16。
+- **顿挫来源二**：先取观测再发动作，使每 9 帧有一帧晚发约 15 ms。现在先发动作，再取观测。
+- **还没解决**：1000 步那次有 19 次抓握，7 次在 13 帧内就松开，8 次转动不足 10°；训练数据里两者都约 0.1%。修好顿挫后再看是否改善。
+
+`--log-control` 的日志现在以 `run_end` 结尾，写明结束原因（`stop_head`、`operator_stop`、`max_steps`、`interrupted` 或 `error`）；`rtc_switch` 里有观测耗时和推理耗时。
 
 采集时 ServoJ 用 0.03 s、控制器默认增益，这里用 1/21 s、`gain=500`，跟踪表现可能不同，所以上面的数值只是起点，以真机日志为准。

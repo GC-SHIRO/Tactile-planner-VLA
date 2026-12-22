@@ -111,6 +111,9 @@ class XTrainerWebSocketPolicyClient:
             raise
         request_ms = (time.perf_counter() - encoded) * 1000
         server_ms = response.get("server_processing_ms")
+        self.last_infer_timing_ms = {
+            "encode": round((encoded - started) * 1000, 1), "round_trip": round(request_ms, 1),
+            "server": round(float(server_ms), 1) if isinstance(server_ms, (int, float)) else None}
         if isinstance(server_ms, (int, float)):
             _LOGGER.info("Inference timing: image encoding %.1f ms, request round trip %.1f ms, server processing %.1f ms, remaining transport/serialization %.1f ms",
                          (encoded - started) * 1000, request_ms, server_ms, max(0.0, request_ms - server_ms))

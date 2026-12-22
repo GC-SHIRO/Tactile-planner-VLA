@@ -9,7 +9,9 @@ policy:
   rtc:
     enabled: true
     mode: guided
-    execution_horizon: 10
+    # Guidance fades out between the inference delay and this step. The robot's delay is 9 to 10 steps
+    # (request latency 7, plus 2), so 10 leaves no fade and the target jumps where the guidance ends.
+    execution_horizon: 16
     max_guidance_weight: 10.0
 network:
   host: 127.0.0.1

@@ -95,9 +95,10 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
     previous_send_started = None
     stop_state = {"last_observed_at": None, "stop_prob": None, "stopped": False}
 
-    def observe():
+    def observe(after_action=False):
         observed_at = clock()
-        return environment.get_observation(), observed_at
+        read = getattr(environment, "get_observation_after_action", None) if after_action else None
+        return (read or environment.get_observation)(), observed_at
 
     def check_stop(response, observed_at):
         """Log the response's stop_prob and apply the time-window rule; True when the run must stop."""
@@ -215,7 +216,9 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
                 logger.info("RTC seam: target_step_delta_rad=%s revised_next_target_delta_rad=%s", seam_delta, revision_delta)
                 if log is not None:
                     log.write("rtc_switch", executed_steps=consumed, elapsed_steps=elapsed,
-                              target_step_delta_rad=seam_delta, revised_next_target_delta_rad=revision_delta)
+                              target_step_delta_rad=seam_delta, revised_next_target_delta_rad=revision_delta,
+                              observation_ms=observation_ms,
+                              inference_ms=dict(getattr(policy, "last_infer_timing_ms", None) or {}))
                 # This executor advances one action per successful apply_action,
                 # including when a tick overruns. The prefix is indexed by those
                 # actions, not wall-clock slots. Time-based slicing skips targets.
@@ -236,16 +239,6 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
                 index = 0
                 deadline = clock()
                 remaining = len(actions)
-            early = rtc_request_every is not None and index >= rtc_request_every
-            if rtc and pending is None and (remaining <= max(15, delay + 5) or early):
-                if remaining <= delay:
-                    raise RuntimeError("RTC prefix cannot cover observed latency")
-                request_started = clock()
-                observation, request_observed_at = observe()
-                observation_ms = (clock() - request_started) * 1000
-                logger.info("RTC observation acquisition %.1f ms", observation_ms)
-                request_step = step
-                pending = asyncio.create_task(request(observation, model[index:].copy()))
             action = np.array(actions[index], dtype=np.float64, copy=True)
             previous = last_sent if last_sent is not None else initial_state
             gripper_jump = np.zeros(len(gripper_indices), dtype=bool)
@@ -283,6 +276,20 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
                           action_stages_ms=dict(getattr(environment, "last_action_timing_ms", {})))
             index += 1
             step += 1
+            # Observe only after this step's action is out: cameras and GelSight take 15 to 20 ms, and
+            # doing that first made the action late, so the arm ran out of ServoJ time and paused.
+            remaining = len(actions) - index
+            early = rtc_request_every is not None and index >= rtc_request_every
+            if (rtc and pending is None and 0 < remaining and step < max_steps
+                    and (remaining <= max(15, delay + 5) or early)):
+                if remaining <= delay:
+                    raise RuntimeError("RTC prefix cannot cover observed latency")
+                request_started = clock()
+                observation, request_observed_at = observe(after_action=True)
+                observation_ms = (clock() - request_started) * 1000
+                logger.info("RTC observation acquisition %.1f ms", observation_ms)
+                request_step = step
+                pending = asyncio.create_task(request(observation, model[index:].copy()))
             deadline = max(deadline + period, clock())
             await sleep(max(0, deadline - clock()))
         result = {"steps": step, "stopped": stop_state["stopped"], "stop_prob": stop_state["stop_prob"]}

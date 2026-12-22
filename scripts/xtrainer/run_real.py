@@ -693,8 +693,21 @@ async def run(
             control_log=control_log,
         )
         _LOGGER.info("Run finished: %s", result)
+        if control_log is not None:
+            result = result or {}
+            reason = ("operator_stop" if result.get("operator_stopped") else "stop_head" if result.get("stopped")
+                      else "max_steps")
+            control_log.write("run_end", reason=reason, **result)
     except OperatorStop as error:
         _LOGGER.warning("%s; the run did not start", error)
+        if control_log is not None:
+            control_log.write("run_end", reason="operator_stop_before_inference")
+    except BaseException as error:
+        if control_log is not None:  # Ctrl+C arrives here as a cancellation
+            interrupted = isinstance(error, (asyncio.CancelledError, KeyboardInterrupt))
+            control_log.write("run_end", reason="interrupted" if interrupted else "error",
+                              error=f"{type(error).__name__}: {error}")
+        raise
     finally:
         try:
             if active_environment is not None:

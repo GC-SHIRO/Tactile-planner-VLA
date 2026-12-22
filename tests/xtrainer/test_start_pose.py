@@ -216,9 +216,17 @@ def mock(**kwargs):
     return policy
 
 
-def test_full_run_only_moves_j6_and_the_gripper():
+def run_end(path):
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert records[-1]["event"] == "run_end"
+    return records[-1]
+
+
+def test_full_run_only_moves_j6_and_the_gripper(tmp_path):
     env, keys, policy = make_environment(control_hz=50, noise=0.001), Keys(), mock()
-    run_client(env, keys, policy)
+    run_client(env, keys, policy, "--log-control", "--control-log-path", str(tmp_path / "log.jsonl"))
+    end = run_end(tmp_path / "log.jsonl")
+    assert (end["reason"], end["steps"]) == ("max_steps", 40)
     assert len(keys.prompts) == 2 and keys.closed
     assert policy.states and all(np.array_equal(s[:5], LOCK) for s in policy.states)
     inference = np.array(env.left_arm.commands)[-41:-1]
@@ -227,13 +235,22 @@ def test_full_run_only_moves_j6_and_the_gripper():
 
 
 @pytest.mark.parametrize("delay", [0.0, 1.5])
-def test_operator_stop_ends_the_run_and_leaves_the_gripper(delay):
+def test_operator_stop_ends_the_run_and_leaves_the_gripper(delay, tmp_path):
     env, policy = make_environment(control_hz=50), mock(delay=delay)
     keys = Keys(lambda: len(policy.states) >= 2)
-    run_client(env, keys, policy)
+    run_client(env, keys, policy, "--log-control", "--control-log-path", str(tmp_path / "log.jsonl"))
+    assert run_end(tmp_path / "log.jsonl")["reason"] == "operator_stop"
     assert len(policy.states) == 2  # stopped at, or while waiting for, the second response
     assert env.left_gripper.value == pytest.approx(0.967, abs=1e-3)
     assert env.left_arm.disabled and keys.closed
+
+
+def test_a_failed_run_logs_its_error(tmp_path):
+    env = make_environment(control_hz=50, stuck=True)
+    with pytest.raises(RuntimeError):
+        run_client(env, Keys(), mock(), "--log-control", "--control-log-path", str(tmp_path / "log.jsonl"))
+    end = run_end(tmp_path / "log.jsonl")
+    assert end["reason"] == "error" and "off the commanded path" in end["error"]
 
 
 def test_key_presses():

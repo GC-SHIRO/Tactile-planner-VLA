@@ -9,7 +9,7 @@ doc/archive/tactile_integration.md section 1. The right arm is not connected.
 With a GelSight sensor, exactly one tactile frame is encoded per control step, like one dataset
 row per recorded step: ``get_observation`` encodes the newest frame (so the window it returns ends
 at this step), and ``apply_action`` encodes one only if no observation was taken since the last
-action. The window starts at ``start_tactile_episode`` (reference = that frame).
+action. ``get_observation_after_action`` encodes none: it follows an action that just did. The window starts at ``start_tactile_episode`` (reference = that frame).
 """
 
 from __future__ import annotations
@@ -96,14 +96,24 @@ class XTrainerRealEnvironment:
         self._last_state = self._read_state()
         return self.get_observation()
 
+    def get_observation_after_action(self) -> dict[str, Any]:
+        """Observation taken right after ``apply_action``, in the idle part of the control period.
+
+        That action has just encoded this step's GelSight frame, so the window is used as it is.
+        """
+        return self._observe(encode_tactile=False)
+
     def get_observation(self) -> dict[str, Any]:
+        return self._observe(encode_tactile=True)
+
+    def _observe(self, *, encode_tactile: bool) -> dict[str, Any]:
         started = time.perf_counter()
         self.last_observation_timing_ms = {}
         state = self._locked_state(self._read_state())
         camera_observations = self._read_images()
         observation = {STATE_KEY: state, **camera_observations, TASK_KEY: self.task}
         if self.tactile is not None and self.tactile.started:
-            if not self._tactile_step_done:
+            if encode_tactile and not self._tactile_step_done:
                 self._timed(self.last_observation_timing_ms, "gelsight", self.tactile.step)
                 self._tactile_step_done = True
             observation[TACTILE_KEY] = self.tactile.values()

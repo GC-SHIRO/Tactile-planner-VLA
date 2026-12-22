@@ -442,6 +442,19 @@ def test_one_tactile_frame_per_control_step():
     assert env.tactile.pushes == 6
 
 
+def test_observation_after_an_action_uses_that_steps_frame():
+    env = make_tactile_env()
+    env.reset()
+    env.start_tactile_episode()
+    action = env._last_state.copy()
+    env.get_observation()
+    for step in range(1, 5):
+        env.apply_action(action, pace=False)
+        obs = env.get_observation_after_action()
+        assert env.tactile.pushes == step  # the observation itself adds no frame
+        assert obs[TACTILE_KEY][-1, 0, 0] == step  # and its window ends at the newest one
+
+
 def test_new_episode_restarts_the_window():
     env = make_tactile_env()
     env.reset()

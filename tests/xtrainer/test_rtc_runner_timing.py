@@ -176,3 +176,55 @@ def test_stop_holds_the_measured_state_without_reading_sensors():
         action_horizon=2, control_hz=100, max_steps=2, timeout=5, max_delta=0, log=None,
         clock=lambda: 0, sleep=asyncio.sleep))
     assert calls == ["observation", "action", "action", "hold"]
+
+
+def test_observations_do_not_delay_the_action_sends():
+    """Robot log of 2026-12-22: observing before the send made every 9th action 15 ms late."""
+    now, sends, switches = [0.0], [], []
+
+    class Environment:
+        def get_observation(self):
+            now[0] += 0.018
+            return {"state": np.zeros(7)}
+
+        def get_observation_after_action(self):
+            assert sends and now[0] - sends[-1] == pytest.approx(0.02)  # directly after the action went out
+            return self.get_observation()
+
+        def apply_action(self, action, *, pace):
+            sends.append(now[0])
+            now[0] += 0.02
+            return action
+
+    class Policy:
+        metadata = {"policy": {"rtc_enabled": True, "chunk_size": 50}}
+        last_infer_timing_ms = {"server": 225.0}
+
+        async def infer(self, payload):
+            for _ in range(7):  # about seven control steps
+                await asyncio.sleep(0)
+            return {"action": np.zeros((50, 7)), "model_action": np.zeros((50, 7))}
+
+    class Log:
+        def write(self, event, **fields):
+            if event == "rtc_switch":
+                switches.append(fields)
+
+    async def sleep(seconds):
+        now[0] += seconds
+        await asyncio.sleep(0)
+
+    asyncio.run(execute_chunks(
+        Policy(), Environment(), payload_fn=dict, extract_fn=lambda result, horizon: result["action"][:horizon],
+        rate_limit_fn=lambda action, previous, limit: action, gripper_fn=None, state_key="state",
+        action_horizon=50, control_hz=21, max_steps=80, timeout=5, max_delta=0, log=Log(),
+        clock=lambda: now[0], sleep=sleep, rtc_request_every=2))
+    assert len(switches) > 5 and len(sends) == 80 + 1  # plus the final hold, which this fake also sends
+    np.testing.assert_allclose(np.diff(sends[:80]), 1 / 21, atol=1e-9)
+    assert switches[0]["inference_ms"] == {"server": 225.0} and switches[0]["observation_ms"] == pytest.approx(18)
+
+
+def test_served_rtc_guidance_outlasts_the_robot_delay():
+    yaml = pytest.importorskip("yaml")
+    config = yaml.safe_load((Path(__file__).resolve().parents[2] / "configs/xtrainer/deploy.yaml").read_text("utf-8"))
+    assert config["policy"]["rtc"]["execution_horizon"] >= 9 + 5  # measured delay argument plus a fade
