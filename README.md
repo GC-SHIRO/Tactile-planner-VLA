@@ -29,7 +29,8 @@
 | 阶段标签 | `tools/dataset_fixes/slip_onset.py`、`tools/dataset_fixes/phase_labels_slip.py`、`tools/planner/phase_labels_to_lerobot.py` |
 | 训练 | `scripts/xtrainer/train_pi05.py --tactile` |
 | 推理服务 | `scripts/xtrainer/serve_policy.py` |
-| 真机客户端 | `scripts/xtrainer/run_real.py` |
+| 真机客户端 | `scripts/xtrainer/run_real.py`（完整命令见 8.1 节） |
+| 运行视频 | `run_real.py --record-video`，重新渲染用 `tools/render_run_demo.py` |
 | 硬件检查 | `scripts/xtrainer/check_real_hardware.py --gelsight` |
 
 这一版的固定契约（训练、服务、真机三处一致）：
@@ -261,6 +262,43 @@ python scripts/xtrainer/serve_mock_policy.py --host 0.0.0.0 --port 8000 --tactil
 
 ## 8. 真机客户端
 
+### 8.1 完整运行命令（拧杯盖，触觉 + 停止头，录制视频）
+
+服务端（192.168.20.20）：
+
+```bash
+cd /Volume/Tactile-Encoder
+conda activate xtrainer-pi05
+export PYTHONPATH=$PWD/src:$PWD:$PWD/third_party/lingbot-touch HF_HUB_OFFLINE=1
+python scripts/xtrainer/serve_policy.py \
+  --checkpoint outputs/train/pi05_touch_stop/checkpoints/last/pretrained_model \
+  --host 0.0.0.0 --port 8000 --train-task "Tighten the cup lid."
+```
+
+客户端（192.168.20.118，经 ssh 登录时用 `ssh -t`，先退出占用机械臂和相机的程序）：
+
+```bash
+cd ~/Gelsight/VLA/Lingbot-Tactile
+conda activate xtrainer-pi05
+export PYTHONPATH=$PWD/src:$PWD:$PWD/third_party/lingbot-touch HF_HUB_OFFLINE=1
+curl http://192.168.20.20:8000/healthz
+python scripts/xtrainer/run_real.py --host 192.168.20.20 --port 8000 --task "Tighten the cup lid." --execute \
+  --max-steps 1000 --record-video --stop-threshold 0.95 --stop-hold-s 0 \
+  --rtc-request-every 2 --joint-ema-alpha 0.5 --gripper-ema-alpha 0.7 --max-joint-step 0.08
+```
+
+按键：回复位姿态后放好杯子，按**回车**移到预设位姿；确认胶面没有接触，再按**回车**开始推理；**空格**或 **q** 随时停止（不能代替急停）。
+
+机械臂下使能后自动渲染视频。每次运行的画面、控制日志和 `demo.mp4` 在 `outputs/xtrainer/runs/<UTC>/`。重新渲染最近一次：
+
+```bash
+python tools/render_run_demo.py "$(ls -d outputs/xtrainer/runs/*/ | tail -1)"
+```
+
+参数含义和调参见 [doc/real_run_tuning.md](doc/real_run_tuning.md)。
+
+### 8.2 参数说明
+
 ```bash
 python scripts/xtrainer/run_real.py --host 127.0.0.1 --port 8000 \
   --task "Tighten the cup lid." --control-hz 21 --action-horizon 32 --max-steps 1000 \
@@ -274,11 +312,11 @@ python scripts/xtrainer/run_real.py --host 127.0.0.1 --port 8000 \
 - 读 GelSight 的方式和采集端一致（MJPG、裁边、缩放到 320×240、q95 JPEG 编解码），`--gelsight-jpeg-quality 0` 跳过 JPEG 这一步，`--tactile-contract` 要和训练时相同。
 - `--control-hz` 必须与数据集一致（21），否则动作会被加速或放慢。非 RTC 模式下，服务端预测 50 步，客户端执行前 32 步后再取一次观测。
 - `--bin-gripper` 把低于 0.5 的夹爪值当作闭合，逐步关到 0。默认开启关节和夹爪的 EMA 滤波（`--joint-ema-alpha 0.25`，`--no-ema` 关闭）；关节变化限制默认关闭（`--max-joint-delta`、`--max-gripper-delta`）。
-- RealSense 默认 90 fps（`--camera-fps`），和采集时一致。臂 IP、夹爪串口和相机序列号都可以在命令行设置。`--log-control` 记录控制轨迹。完整参数见 `--help`。
+- RealSense 默认 90 fps（`--camera-fps`），和采集时一致。臂 IP、夹爪串口和相机序列号都可以在命令行设置。`--log-control` 只记录控制轨迹，`--record-video` 同时录画面并渲染视频。完整参数见 `--help`。
 - **停止头**（服务端声明 `stop_head` 时）：每次请求的 `stop_prob`、观测时间和计时都写进日志（`--log-control` 时写 `stop_check` 事件）。加 `--stop-threshold θ --stop-hold-s T` 后，`stop_prob` 从第一次 ≥ θ 起按观测时间连续保持 T 秒就停止：夹爪平滑张开到 1，手臂保持，结束这一轮。不加 `--stop-threshold` 只记录不停止。`--task` 不在服务端公布的 `train_tasks` 里时，带 `--stop-threshold` 会报错。请求间隔要缩短：顺序模式把 `--action-horizon` 降到 8 左右；RTC 模式用 `--rtc-request-every K`（执行满 K 步就请求下一块）。θ、T 和间隔用离线评估定（第 6.2 节）。
 - **启动位姿和锁轴**（默认开启）：先回复位姿态，按回车慢速移到录制的预设位姿并锁定关节 1 到 5，再按回车开始推理；空格或 q 随时停止。推理时只有关节 6 和夹爪会动。按键、位姿来源和滤波限幅的尝试值见 [doc/real_run_tuning.md](doc/real_run_tuning.md)。`--no-start-pose` 关闭这一流程，不要用于锁轴数据训练的检查点。
 
-### 8.1 Planner
+### 8.3 Planner
 
 这一版**还不支持 planner 闭环**：`run_real_planner.py` 仍按双臂编写，运行时会直接报错退出。本轮实验不启用 planner，停止信号由 Pi05 的停止头输出（用 lm_head，设计见 [doc/pi05_stop_head.md](doc/pi05_stop_head.md)），`run_real.py` 据此执行机械停止。进展见 [doc/tactile_next_plan.md](doc/tactile_next_plan.md) A6。`tools/planner/` 里的 SFT、训练和评估工具来自折纸盒任务，用法见 [doc/archive/planner_training.md](doc/archive/planner_training.md)，要按新任务改过才能用。
 

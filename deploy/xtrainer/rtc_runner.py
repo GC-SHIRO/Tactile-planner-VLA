@@ -100,6 +100,12 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
         read = getattr(environment, "get_observation_after_action", None) if after_action else None
         return (read or environment.get_observation)(), observed_at
 
+    def log_chunk(actions):
+        """The actions the loop follows from this step on, until the next chunk replaces them."""
+        if log is not None:
+            log.write("action_chunk", control_timestep=step, monotonic=clock(),
+                      actions=np.round(np.asarray(actions, dtype=np.float64), 5).tolist())
+
     def check_stop(response, observed_at):
         """Log the response's stop_prob and apply the time-window rule; True when the run must stop."""
         if not stop_head:
@@ -117,6 +123,7 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
                     None if interval is None else round(interval, 3))
         if log is not None:
             log.write("stop_check", control_timestep=step, stop_prob=stop_prob, observation_monotonic=observed_at,
+                      monotonic=clock(),
                       held_s=held, request_interval_s=interval, triggered=triggered)
         return triggered
 
@@ -128,13 +135,13 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
                        step, stop_state["stop_prob"])
         if log is not None:
             log.write("stop_triggered", control_timestep=step, stop_prob=stop_state["stop_prob"],
-                      held_target=target.tolist())
+                      monotonic=clock(), held_target=target.tolist())
         for _ in range(int(np.ceil(1 / stop_gripper_step)) + 1):
             target[gripper_indices] = np.minimum(1.0, target[gripper_indices] + stop_gripper_step)
             action = rate_limit_fn(target.copy(), last_sent, max_delta)
             last_sent = np.asarray(environment.apply_action(action, pace=False), dtype=np.float64)
             if log is not None:
-                log.write("stop_release", applied_action=last_sent.tolist())
+                log.write("stop_release", monotonic=clock(), applied_action=last_sent.tolist())
             await sleep(period)
             if np.all(target[gripper_indices] >= 1.0):
                 break
@@ -145,7 +152,7 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
             return False
         logger.warning("Operator stop at step %d: holding the current pose", step)
         if log is not None:
-            log.write("operator_stop", control_timestep=step)
+            log.write("operator_stop", control_timestep=step, monotonic=clock())
         return True
 
     async def request_or_stop(observation):
@@ -190,6 +197,7 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
             await release_and_stop()
             return {"steps": step, "stopped": True, "stop_prob": stop_state["stop_prob"]}
         delay = max(1, int(np.ceil((clock() - started) / period)) + 2)
+        log_chunk(actions)
         index = 0
         deadline = clock()
         by_operator = False
@@ -223,6 +231,7 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
                 # including when a tick overruns. The prefix is indexed by those
                 # actions, not wall-clock slots. Time-based slicing skips targets.
                 actions, model, index = incoming[consumed:], incoming_model[consumed:], 0
+                log_chunk(actions)
             remaining = len(actions) - index
             if remaining == 0:
                 if rtc:
@@ -236,6 +245,7 @@ async def execute_chunks(policy, environment, *, payload_fn, extract_fn, rate_li
                 if check_stop(response, observed_at):
                     await release_and_stop()
                     break
+                log_chunk(actions)
                 index = 0
                 deadline = clock()
                 remaining = len(actions)

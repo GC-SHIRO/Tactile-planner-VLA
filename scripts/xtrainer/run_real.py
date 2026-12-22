@@ -19,6 +19,7 @@ import argparse
 import asyncio
 import json
 import logging
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -60,6 +61,7 @@ from deploy.xtrainer.real.hardware.tactile import (
     GelSightTactileSensor,
     TactileWindow,
 )
+from deploy.xtrainer.run_recorder import RunRecorder
 from deploy.xtrainer.start_pose import (
     DEFAULT_MOVE_SPEED,
     DEFAULT_START_POSE,
@@ -80,6 +82,7 @@ BIN_GRIPPER_THRESHOLD = 0.5
 # At the default 30 Hz this takes about two thirds of a second to travel the full [1, 0] range.
 BIN_GRIPPER_CLOSE_STEP = 0.05
 DEFAULT_CONTROL_LOG_DIR = REPO_ROOT / "outputs" / "xtrainer" / "control_logs"
+DEFAULT_RUNS_DIR = REPO_ROOT / "outputs" / "xtrainer" / "runs"
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -141,6 +144,29 @@ class ControlActionLog:
 def _default_control_log_path() -> Path:
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     return DEFAULT_CONTROL_LOG_DIR / f"control_{timestamp}.jsonl"
+
+
+def build_recorder(run_dir: Path, environment: Any, hz: float) -> RunRecorder:
+    """The policy's camera views, plus the GelSight image when the environment has the sensor."""
+    top, wrist = environment.cameras["top"], environment.cameras["left_wrist"]
+    sources = {"left_wrist": wrist.read_rgb, "top": lambda: _rotate_180(_crop_top_image(top.read_rgb()))}
+    if getattr(environment, "tactile", None) is not None:
+        sources["gelsight"] = environment.tactile.camera.read_rgb
+    return RunRecorder(run_dir, sources, hz=hz)
+
+
+def render_demo(run_dir: Path) -> None:
+    """Render demo.mp4 in its own process, after the robot is released; a failure only costs the video."""
+    if not (run_dir / "frames.jsonl").exists():
+        return  # stopped before inference: nothing was recorded
+    command = [sys.executable, str(REPO_ROOT / "tools" / "render_run_demo.py"), str(run_dir)]
+    _LOGGER.info("Rendering the demo video; to repeat it: %s", " ".join(command))
+    try:
+        subprocess.run(command, check=True)
+    except KeyboardInterrupt:
+        _LOGGER.warning("Rendering interrupted; the recording is kept in %s", run_dir)
+    except Exception:
+        _LOGGER.exception("Rendering failed; the recording is kept in %s", run_dir)
 
 
 def _extract_action_chunk(response: dict[str, Any], action_horizon: int) -> np.ndarray:
@@ -552,6 +578,10 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
         default=None,
         help="Path for --log-control (default: outputs/xtrainer/control_logs/control_<UTC>.jsonl)",
     )
+    parser.add_argument("--record-video", type=Path, nargs="?", default=None, metavar="RUN_DIR",
+                        const=DEFAULT_RUNS_DIR / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
+                        help="Record the camera views and the control log during inference and render demo.mp4 "
+                             "after the arm is released (default folder: outputs/xtrainer/runs/<UTC>)")
     parser.add_argument(
         "--execute",
         action="store_true",
@@ -582,6 +612,11 @@ def _validate_args(args: argparse.Namespace) -> None:
 
     validate_ema_config(args.joint_ema_alpha, args.gripper_ema_alpha, args.gripper_ema_jump_threshold)
     validate_stop_config(args.stop_threshold, args.stop_hold_s, args.rtc_request_every)
+    if args.record_video is not None:
+        if args.control_log_path is not None:
+            raise ValueError("--record-video writes control.jsonl in its own folder; drop --control-log-path")
+        if args.record_video.exists():
+            raise ValueError(f"--record-video folder already exists: {args.record_video}")
     if not 0 < args.move_speed <= MAX_MOVE_SPEED:
         raise ValueError(f"move_speed must be within (0, {MAX_MOVE_SPEED}]")
     positive_values = {
@@ -633,9 +668,10 @@ async def run(
         f"http://{args.host}:{args.port}", image_jpeg_quality=args.image_jpeg_quality
     )
     active_environment = environment
-    control_log = None
-    if args.log_control:
-        control_log = ControlActionLog(args.control_log_path or _default_control_log_path())
+    control_log = recorder = None
+    if args.log_control or args.record_video is not None:
+        control_log = ControlActionLog(args.record_video / "control.jsonl" if args.record_video is not None
+                                       else args.control_log_path or _default_control_log_path())
         _LOGGER.info("Writing client control trace to %s", control_log.path)
     try:
         metadata = await policy.connect()
@@ -671,6 +707,10 @@ async def run(
             active_environment.start_tactile_episode()
             _LOGGER.info("GelSight reference taken; sending a %d-frame tactile window", window)
         await policy.reset()
+        if args.record_video is not None:
+            recorder = build_recorder(args.record_video, active_environment, args.control_hz)
+            recorder.start(reference=active_environment.tactile.window.reference.frame if window else None,
+                           task=args.task, stop_threshold=args.stop_threshold)
 
         result = await run_control_loop(
             policy,
@@ -710,8 +750,12 @@ async def run(
         raise
     finally:
         try:
-            if active_environment is not None:
-                active_environment.close()
+            try:
+                if recorder is not None:
+                    recorder.stop()  # before the cameras close; waits half a second at most
+            finally:
+                if active_environment is not None:
+                    active_environment.close()
         finally:
             if start_pose is not None and keys is not None:
                 keys.close()
@@ -726,6 +770,9 @@ def main() -> None:
         asyncio.run(run(args))
     except KeyboardInterrupt:
         _LOGGER.info("Interrupted by user")
+    finally:
+        if args.record_video is not None:
+            render_demo(args.record_video)
 
 
 if __name__ == "__main__":

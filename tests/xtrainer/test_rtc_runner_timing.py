@@ -49,7 +49,7 @@ def test_rtc_switch_preserves_action_sequence_when_control_ticks_overrun(observa
 
         class Log:
             def write(self, event, **fields):
-                (events if event == "control_step" else switches).append(fields)
+                {"control_step": events, "rtc_switch": switches}.get(event, []).append(fields)
 
         async def sleep(seconds):
             now[0] += seconds
@@ -107,7 +107,8 @@ def test_ema_uses_applied_target_and_preserves_binary_gripper(ema_enabled, binar
 
         class Log:
             def write(self, event, **fields):
-                events.append(fields)
+                if event == "control_step":
+                    events.append(fields)
 
         def binary(action, previous):
             result = action.copy()

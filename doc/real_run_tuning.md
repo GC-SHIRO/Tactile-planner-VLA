@@ -15,9 +15,17 @@ python scripts/xtrainer/serve_policy.py --checkpoint outputs/train/pi05_touch_st
 
 ```bash
 python scripts/xtrainer/run_real.py --host 192.168.20.20 --port 8000 --task "Tighten the cup lid." --execute \
-  --max-steps 1000 --log-control --stop-threshold 0.95 --stop-hold-s 0 \
+  --max-steps 1000 --record-video --stop-threshold 0.95 --stop-hold-s 0 \
   --rtc-request-every 2 --joint-ema-alpha 0.5 --gripper-ema-alpha 0.7 --max-joint-step 0.08
 ```
+
+`--record-video` 录下推理期间的画面，并在机械臂下使能后自动渲染 `demo.mp4`（30 秒的运行约需 15 秒）。每次运行一个文件夹 `outputs/xtrainer/runs/<UTC>/`，每 30 秒约 130 MB：
+
+- `frames/`、`frames.jsonl`、`reference.png`、`run.json`：左腕、顶部（与模型输入相同的裁剪和旋转）、GelSight 画面和时间戳。
+- `control.jsonl`：控制日志，已包含 `--log-control` 的内容，不用再加这个参数。
+- 录制或渲染出错不影响运行。重新渲染：`python tools/render_run_demo.py outputs/xtrainer/runs/<UTC>`。
+
+视频里的橙色箭头是当前动作块接下来 0.5 秒的计划（弧线为关节 6，直线为夹爪）。重装过腕部相机，要改 `tools/render_run_demo.py` 开头的 `PLAN_CENTRE`。GelSight 打滑时标记点跟踪不可靠，视频里不画箭头；发给模型的数据不变。
 
 ## 2. 启动流程和按键
 
@@ -101,6 +109,6 @@ A 组参数，`execution_horizon` 10，停止头 0.8 / 0.5 s。两次运行 220 
 - **顿挫来源二**：先取观测再发动作，使每 9 帧有一帧晚发约 15 ms。现在先发动作，再取观测。
 - **还没解决**：1000 步那次有 19 次抓握，7 次在 13 帧内就松开，8 次转动不足 10°；训练数据里两者都约 0.1%。修好顿挫后再看是否改善。
 
-`--log-control` 的日志现在以 `run_end` 结尾，写明结束原因（`stop_head`、`operator_stop`、`max_steps`、`interrupted` 或 `error`）；`rtc_switch` 里有观测耗时和推理耗时。
+`--log-control` 的日志现在以 `run_end` 结尾，写明结束原因（`stop_head`、`operator_stop`、`max_steps`、`interrupted` 或 `error`）；`rtc_switch` 里有观测耗时和推理耗时，`action_chunk` 是换上的动作块。
 
 采集时 ServoJ 用 0.03 s、控制器默认增益，这里用 1/21 s、`gain=500`，跟踪表现可能不同，所以上面的数值只是起点，以真机日志为准。
