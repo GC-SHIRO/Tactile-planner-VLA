@@ -1,6 +1,6 @@
 # 触觉接入报告：X-Trainer Pi05 + GelSight（LingBot-Touch）
 
-截至 2026-12-21，`tactile-encoder` 分支 `29bc300`（仓库 `GC-SHIRO/Tactile-planner-VLA`；main 停在 `a9571dd`）。
+截至 2026-12-22，`tactile-encoder` 分支（仓库 `GC-SHIRO/Tactile-planner-VLA`；main 停在 `a9571dd`）。第 1 到 8 节写于 12-21 的 `29bc300`，12-22 的训练和真机阶段在第 2.6 节和第 3 节末尾补充，第 5、7 节已同步更新。
 
 这份报告用来回溯：这次接入做了什么、为什么这样做、核对过哪些东西、还有哪些已知问题。接口契约原文见 [archive/tactile_integration.md](archive/tactile_integration.md)，还没做的事见 [tactile_next_plan.md](tactile_next_plan.md)。
 
@@ -11,9 +11,11 @@
 **目前的状态**：
 
 - **代码已完成**：数据转换、触觉编码、Pi05 前缀里的触觉 token、训练入口、推理服务、真机客户端，以及 Pi05 停止头（训练、推理、真机机械停止、离线评估）。
-- **单元和集成测试**：118 上 `tests/xtrainer` 405 个通过、2 个跳过（这台机器没有 CUDA）。
+- **单元和集成测试**：118 上 `tests/xtrainer` 全部通过（模拟硬件，不需要 CUDA）。
 - **数据已就绪**：v3 标签的训练集 `Cup_top_1216_phases_21hz_v3_tactile`，94 条 episode、67,650 帧。
-- **还没做**：GPU 训练（等 5090）、真机上测 GelSight 和相机、闭环实验。所以核心假设**还没有得到检验**。
+- **训练完成（12-22）**：带触觉和不带触觉的两组检查点，都带停止头。离线评估里带触觉的停止头 AUC 0.9993，不带触觉的 0.9929，见 [pi05_touch_vs_no_touch_report.md](pi05_touch_vs_no_touch_report.md)。
+- **真机跑通（12-22）**：带触觉的检查点在真机上完成拧杯盖，并由停止头自己停下（12:47 和 15:50 两次）。
+- **正在做**：实验 2，两组模型各 20 次真机试验比较成功率（[exp2_success_rate.md](exp2_success_rate.md)）。核心假设要等它的结果。
 
 ## 2. 最后的系统结构
 
@@ -68,6 +70,14 @@
 | 推理服务 | `scripts/xtrainer/serve_policy.py`，不加载模型的模拟服务端是 `serve_mock_policy.py` |
 | 真机 | `scripts/xtrainer/run_real.py --execute`，参数 `--stop-threshold`、`--stop-hold-s`、`--rtc-request-every` |
 
+### 2.6 真机运行（12-22）
+
+- **启动流程**（`deploy/xtrainer/start_pose.py`）：先回复位姿态，按回车慢速移到录制的预设位姿（关节 1 到 5 与训练数据的锁定值相同），锁定关节 1 到 5，再按回车取 GelSight 参考帧、开始推理。空格或 q 随时停止。
+- **锁轴**：动作里的关节 1 到 5 一律替换成锁定值；发给模型的状态也固定为锁定值，因为这几个关节在训练数据里不变，归一化范围是零，编码器的一点噪声都会变成极端输入。
+- **执行**：guided RTC，`execution_horizon` 16。每步先发动作、再取观测。停止头单次 `stop_prob ≥ 0.95` 就触发，夹爪张开，手臂保持。
+- **记录**：`--record-video` 按 21 Hz 录左腕、顶部和 GelSight 画面，结束后渲染 demo 视频（三路画面、GelSight 箭头、当前动作块的计划动作、关节 6 / 夹爪 / stop 概率曲线）。录制在后台线程，出错不影响控制。
+- 命令见 README 8.1 节，参数依据和调参见 [real_run_tuning.md](real_run_tuning.md)。
+
 ## 3. 时间线
 
 | 日期 | 提交 | 内容 |
@@ -86,6 +96,13 @@
 | 12-21 | `be4f625` `d8a0959` | planner 本轮搁置；设计停止头 |
 | 12-21 | `107fbb3` `11c35cf` `5e09230` | v3 打滑起点标签；停止头设计对照代码核对 |
 | 12-21 | `29bc300` | 停止头实现：训练、服务、真机停止、离线评估 |
+| 12-21 | `a82dd9a` `ed5c139` `09cbc41` | 本报告；动作误差和触觉消融评估；删掉双臂动作拆分和三路相机 |
+| 12-22 | `108b24d` `7589fd2` | 5090 训练命令；两组检查点训练完成，离线评估报告 |
+| 12-22 | `d458923` | 真机：预设位姿、锁定关节 1 到 5、操作员停止 |
+| 12-22 | `1f9b5ae` | 修顿挫（RTC 过渡段加长、先发动作后观测），停止头改单次触发；**第一次真机成功**（12:47） |
+| 12-22 | `21a2910` `1982fe3` `1823a2b` | 运行录像和 demo 视频；发现腕部相机角度和训练时不同，重新标定视频里的箭头 |
+| 12-22 | `72de489` | 实验 2 流程：两组模型各 20 次真机试验 |
+| 12-22 | 本次整理 | 删掉本分支用不到的双臂折纸盒代码（main 上仍在），文档更新 |
 
 ## 4. 关键决定和理由
 
@@ -126,6 +143,9 @@
   - 用真实的 `pi05_base`（118 CPU、float32）核对：训练 logits、只跑前缀的 `predict_stop_prob`、`predict_action_chunk_with_stop` 三者给出的 `stop_prob` 完全相同（差 0.0）。
   - 端到端测试：真实环境类 + 模拟硬件 + 模拟服务端。第 4 次请求触发停止，夹爪张开到 1，关节不动，之后不再发请求。
   - 在 118 上对 v3 数据集跑 `--dry-run`：命令里带上了 LoRA、停止头参数和留出的 episode。
+- **真机（2026-12-22）**：
+  - 第一次运行有顿挫、停止头从不触发。日志显示：`execution_horizon` 10 和延迟 9 到 10 步几乎相等，新动作块在第 10 步突变；先观测后发动作，使 11.6% 的指令晚发；时间窗规则要连续命中三次。修好后迟发为 0，关节 6 单帧最大跳动从 7.7° 降到 2.1°。
+  - 12:47 那次 604 步、28.7 s 由停止头停下，停止前 `stop_prob` 都低于 0.0001，最后一次 0.9996。15:50 那次 796 步、37.9 s，同样由停止头停下；开着录制，指令间隔中位 47.6 ms、最长 50.2 ms，没有迟发。图在 [figures/exp1/](figures/exp1/)。
 
 ## 6. 数据和模型位置（118，`dobot@192.168.20.118`）
 
@@ -146,13 +166,15 @@
 - **滑移段的 dx、dy 不可信**：约 7.8% 的帧，基本都在最后一次拧紧里。这一段正是停止头最关心的，但 Z 仍可用。这个问题按决定暂时搁置（计划 A3）。
 - **GelSight 时间戳**：原始数据没有记录采集时间戳，触觉比对应的控制帧晚 0 到约 100 ms 不等，无法事后校正。以后采集应该记下时间戳。
 - **部分手输入**：只有一块胶、一个手指槽，另外四个手指槽为空。LingBot-Touch 的指南说部分手输入的效果要单独验证；`magnetic` 模态也不是按传感原理选的，而是线性探针的结果。
-- **停止头未训练**：未训练的基座在这个 prompt 下偏向 `stop`（0.6 到 0.8），必须训练后才能用。done 帧只占约 4%，类别权重可能要调。
 - **任务文字敏感**：前缀里有任务文字，`run_real.py --task` 必须是 `Tighten the cup lid.`。`--task` 的默认值仍是 `pick up the object`。
 - **prompt 里有离散化的状态**：不带触觉的对照组也能直接读到夹爪开度，所以它可能会"等夹爪张开才喊停"，对比时要考虑这一点。
-- **没上真机**：GelSight、RealSense 90 fps、复位姿态和锁轴（计划 B1、B2）都还没在真机上确认。
+- **腕部相机角度和训练时不同**：15:50 的录像里，杯盖在左腕画面的中下部，上方能看到杯身和桌面；训练数据 94 条里杯盖都在画面上方，下方能看到金属杆。顶部相机一致，所以是腕部相机在支架上偏了。模型的左腕输入因此偏离训练分布。12:47 那次没有录像，不知道当时是否已经偏了。
+- **犹豫的抓握**：真机上不少抓握只持续几帧就松开（15:50 那次 16 次里 5 次），训练数据里约 0.1%。和腕部相机的偏差有没有关系还没查。
+- **服务端 GPU 被共用**：20 上有别人的训练时，推理从约 227 ms 变成 278 ms，延迟多一步。
+- **单次触发的误停风险**：离线按 9 帧间隔评估，单次 ≥ 0.95 在留出 episode 上有 20% 误停（全部来自第 88 条）；改成连续两次（0.35 s）降到 2%。
 - **`configs/xtrainer/tactile.json` 的 `doc` 字段**仍指向旧路径 `doc/tactile_integration.md#4`（现在是 `doc/archive/tactile_integration.md`）。故意没改：数据集的 `meta/tactile.json` 记录了这个契约文件的 sha256（`e1819bc5…`），改一个字就对不上了。
 
 ## 8. 文档索引
 
-- 现行：[tactile_next_plan.md](tactile_next_plan.md)（下一步）、[pi05_stop_head.md](pi05_stop_head.md)（停止头设计和实施状态）、[gelsight_marker_encoding.md](gelsight_marker_encoding.md)（编码）、[gelsight_depth_route.md](gelsight_depth_route.md)（深度路线设想）、README（操作）。
+- 现行：[tactile_next_plan.md](tactile_next_plan.md)（下一步）、[pi05_stop_head.md](pi05_stop_head.md)（停止头设计）、[pi05_touch_vs_no_touch_report.md](pi05_touch_vs_no_touch_report.md)（训练和离线评估）、[real_run_tuning.md](real_run_tuning.md)（真机和调参）、[exp2_success_rate.md](exp2_success_rate.md)（实验 2）、[gelsight_marker_encoding.md](gelsight_marker_encoding.md)（编码）、[gelsight_depth_route.md](gelsight_depth_route.md)（深度路线设想）、README（操作）。
 - 归档：[archive/tactile_integration.md](archive/tactile_integration.md)（接入契约和任务 0 到 7）、v2 和 v3 标签的交接文档和执行汇报、折纸盒任务的文档。见 [archive/README.md](archive/README.md)。

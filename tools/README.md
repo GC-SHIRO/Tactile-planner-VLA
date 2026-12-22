@@ -11,7 +11,10 @@
 | `download_pi05_weights_hf.sh` | Hugging Face 下载入口 |
 | `download_pi05_weights_modelscope.sh` | ModelScope 下载入口 |
 | `download_pi05_weights.py` | 共享下载、完整性检查及离线 tokenizer 路径配置 |
-| `transform_xtrainer_dataset_images.py` | 生成 v3 视频数据集副本，仅将右手图像旋转 180°；只用于旧的双臂数据，见主 README 第 10 节 |
+| `capture_policy_cameras.py` | 按模型输入的裁剪和朝向抓一帧 `top`、`left_wrist`，和训练画面并排比较 |
+| `render_run_demo.py` | 把 `run_real.py --record-video` 录下的一次运行渲染成 demo 视频，见主 README 第 8.1 节 |
+| `dataset_fixes/` | LeRobot v3 数据集的降频、改帧率、去末帧，以及从 GelSight 打滑起算的 v3 阶段标签（`slip_onset.py`、`phase_labels_slip.py`） |
+| `phase_annotator/` | 四阶段标签的标注和审核网站；`planner/phase_labels_to_lerobot.py` 把审核过的标签写进数据集 |
 | `gelsight_visualize/` | GelSight 标记点编码 (dx, dy, Z) 的抽样图和整条 episode 视频；`z_stats.py` 在全数据集上统计 Z 的基线、死区、坏角偏置和量程 `s_z`；`modality_probe.py` 用线性探针比较 LingBot-Touch 两种模态接法；编码实现在 `deploy/xtrainer/real/hardware/gelsight_markers.py`，与数据集转换 `scripts/xtrainer/add_tactile_to_dataset.py` 共用；见 `doc/gelsight_marker_encoding.md` |
 
 ## 环境

@@ -8,15 +8,16 @@
 设计与进度见：
 
 - [doc/tactile_integration_report.md](doc/tactile_integration_report.md)：触觉接入报告：结构、时间线、关键决定、核对结果、已知问题（回溯从这里开始）
-- [doc/tactile_next_plan.md](doc/tactile_next_plan.md)：下一阶段计划（训练和评估、真机）
+- [doc/tactile_next_plan.md](doc/tactile_next_plan.md)：剩余工作（实验 2、真机上发现的问题、合并到 main）
 - [doc/train_5090.md](doc/train_5090.md)：5090 训练机上的命令（准备、冒烟、正式训练、评估）
 - [doc/pi05_touch_vs_no_touch_report.md](doc/pi05_touch_vs_no_touch_report.md)：带触觉和不带触觉的训练与离线评估报告（英文）
 - [doc/real_run_tuning.md](doc/real_run_tuning.md)：真机启动、按键、锁轴和调参
 - [doc/exp2_success_rate.md](doc/exp2_success_rate.md)：实验 2，带触觉和不带触觉模型各 20 次的真机成功率测试（步骤、判定、记录表、打包）
-- [doc/pi05_stop_head.md](doc/pi05_stop_head.md)：Pi05 停止头（用 lm_head 输出停止信号）的设计和实施状态
+- [doc/figures/exp1/](doc/figures/exp1/)：第一次成功的真机运行（2026-12-22 12:47）的动作、停止头、顿挫修复前后和延迟图
+- [doc/pi05_stop_head.md](doc/pi05_stop_head.md)：Pi05 停止头（用 lm_head 输出停止信号）的设计，已实现并在真机上使用
 - [doc/gelsight_marker_encoding.md](doc/gelsight_marker_encoding.md)：GelSight 画面怎样编码成每个标记点的 (dx, dy, Z)
 
-接入契约原文（观测和动作、GelSight 契约、数据流、任务 0–7）已完成并归档到 [doc/archive/tactile_integration.md](doc/archive/tactile_integration.md)，代码注释里的"第 N 节 / 任务 N"指它。双臂折纸盒任务（14 维、三路相机、planner 切换子任务）的文档也在 [doc/archive/](doc/archive/README.md)，在本分支不适用；main 分支上仍然有效。
+接入契约原文（观测和动作、GelSight 契约、数据流、任务 0–7）已完成并归档到 [doc/archive/tactile_integration.md](doc/archive/tactile_integration.md)，代码注释里的"第 N 节 / 任务 N"指它。双臂折纸盒任务（14 维、三路相机、planner 切换子任务）的文档也在 [doc/archive/](doc/archive/README.md)，代码已从本分支删除，main 分支上仍然有效（见 8.3 节）。
 
 ## 1. 入口与数据约定
 
@@ -319,7 +320,9 @@ python scripts/xtrainer/run_real.py --host 127.0.0.1 --port 8000 \
 
 ### 8.3 Planner
 
-这一版**还不支持 planner 闭环**：`run_real_planner.py` 仍按双臂编写，运行时会直接报错退出。本轮实验不启用 planner，停止信号由 Pi05 的停止头输出（用 lm_head，设计见 [doc/pi05_stop_head.md](doc/pi05_stop_head.md)），`run_real.py` 据此执行机械停止。进展见 [doc/tactile_next_plan.md](doc/tactile_next_plan.md) A6。`tools/planner/` 里的 SFT、训练和评估工具来自折纸盒任务，用法见 [doc/archive/planner_training.md](doc/archive/planner_training.md)，要按新任务改过才能用。
+这一版**没有 planner**：停止信号由 Pi05 的停止头输出（用 lm_head，见 [doc/pi05_stop_head.md](doc/pi05_stop_head.md)），`run_real.py` 据此执行机械停止。
+
+双臂折纸盒任务的代码已从本分支删除（2026-12-22），在 main 分支上仍然完整：planner 闭环 `run_real_planner.py`、planner 的 SFT、训练和评估工具（`tools/planner/` 里除 `phase_labels_to_lerobot.py` 以外的文件）、子任务标注网站 `tools/subtask_annotator/`、右手视频翻转 `tools/transform_xtrainer_dataset_images.py` 和 `tools/rename_checkpoint_cameras.py`。对应文档在 [doc/archive/](doc/archive/README.md)。
 
 ## 9. 排查与测试
 
@@ -339,11 +342,7 @@ python -m pytest tests/xtrainer -q      # 不需要硬件：通信、协议、�
 
 依赖 LingBot-Touch 的测试在没装它时自动跳过。完整的 Linux 安装、权重下载、GPU 训练和真机表现仍需在目标环境中验收。
 
-## 10. 旧的双臂录制
-
-`tools/transform_xtrainer_dataset_images.py` 把双臂数据集的右手视频转 180°（只改图像，不改状态、动作或字段名，纠正记录写入 `meta/xtrainer_camera_orientation.json`，同一数据集不会被重复翻转），需要 `ffmpeg`、`ffprobe`。`tools/subtask_annotator/` 是折纸盒任务的子任务标注网站。两者都只用于双臂数据，这一版的训练和真机不用它们。
-
-## 11. 来源与许可证
+## 10. 来源与许可证
 
 - [LeRobot](https://github.com/huggingface/lerobot)：基线提交 `3991580a5673f5f0219a4e8835a5f973eeccf9a7`
 - [LingBot-Touch](third_party/lingbot-touch/UPSTREAM.md)：上游提交 `dec8025`，原样复制在 `third_party/lingbot-touch`

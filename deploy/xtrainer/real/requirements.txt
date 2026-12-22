@@ -2,6 +2,3 @@
 # These are intentionally not required by training or policy-serving imports.
 pyrealsense2>=2.55.1.6486
 pyserial>=3.5
-# run_real_planner.py: VLM planner client (OpenAI-compatible API) and the interactive terminal
-openai>=1.40,<2.0
-prompt_toolkit>=3.0.36,<4.0
