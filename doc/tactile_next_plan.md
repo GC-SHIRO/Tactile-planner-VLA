@@ -15,7 +15,9 @@
 
 ## A. 现在可以做
 
-### A2. 训练和评估（等训练机器）
+### A2. 训练和评估（训练机 192.168.20.20）
+
+可直接粘贴的命令见 [train_5090.md](train_5090.md)。
 
 数据集用 `Cup_top_1216_phases_21hz_v3_tactile`（118 `~/Gelsight/dataset_lerobot/`，Hugging Face `ShiroAkiyama/cup_top_1216_phases_21hz_v3_tactile`）。在 RTX 5090（32 GB）上训练，用 LoRA：全参数微调放不下（见 `pi05_stop_head.md` 2.2）。
 

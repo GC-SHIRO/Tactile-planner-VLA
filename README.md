@@ -9,6 +9,7 @@
 
 - [doc/tactile_integration_report.md](doc/tactile_integration_report.md)：触觉接入报告：结构、时间线、关键决定、核对结果、已知问题（回溯从这里开始）
 - [doc/tactile_next_plan.md](doc/tactile_next_plan.md)：下一阶段计划（训练和评估、真机）
+- [doc/train_5090.md](doc/train_5090.md)：5090 训练机上的命令（准备、冒烟、正式训练、评估）
 - [doc/pi05_stop_head.md](doc/pi05_stop_head.md)：Pi05 停止头（用 lm_head 输出停止信号）的设计和实施状态
 - [doc/gelsight_marker_encoding.md](doc/gelsight_marker_encoding.md)：GelSight 画面怎样编码成每个标记点的 (dx, dy, Z)
 
